@@ -1,0 +1,377 @@
+import type {
+  CodexBackend,
+  BackendReviewRequest,
+  BackendTaskRequest
+} from "../backend/codex-backend.js";
+import { JobScheduler } from "../jobs/job-scheduler.js";
+import type { JobExecutor } from "../jobs/job-scheduler.js";
+import { JobStore, type JobEvent, type JobRecord } from "../jobs/job-store.js";
+import { WorkspacePolicy } from "../policy/workspace-policy.js";
+import type { UploadStore } from "../transfer/upload-store.js";
+import { resolveHostTranscript } from "../transfer/transcript-policy.js";
+import os from "node:os";
+import path from "node:path";
+import { unlink } from "node:fs/promises";
+import { rm } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import type { ArtifactStore } from "../artifacts/artifact-store.js";
+import { resolveRepositoryRoot } from "../policy/repository-root.js";
+
+export class CompanionService {
+  readonly #store: JobStore;
+  readonly #scheduler: JobScheduler;
+  readonly #policy: WorkspacePolicy;
+  readonly #uploadStore: UploadStore | undefined;
+  readonly #transcriptRoot: string;
+  readonly #artifactStore: ArtifactStore | undefined;
+  readonly #clientRoots = new Map<string, string[]>();
+  #started = false;
+
+  constructor(options: {
+    backend: CodexBackend;
+    store: JobStore;
+    policy: WorkspacePolicy;
+    executor?: JobExecutor;
+    uploadStore?: UploadStore;
+    transcriptRoot?: string;
+    artifactStore?: ArtifactStore;
+    onExecutionError?: (error: unknown) => void;
+  }) {
+    this.#store = options.store;
+    this.#policy = options.policy;
+    this.#uploadStore = options.uploadStore;
+    this.#transcriptRoot = options.transcriptRoot ?? path.join(os.homedir(), ".claude", "projects");
+    this.#artifactStore = options.artifactStore;
+    const inlineExecutor: JobExecutor = async (job, _signal, progress) => {
+      const onProgress = (event: { phase: string; message: string; threadId?: string; turnId?: string }) =>
+        progress({
+          phase: event.phase,
+          summary: event.message,
+          ...(event.threadId ? { threadId: event.threadId } : {}),
+          ...(event.turnId ? { turnId: event.turnId } : {})
+        });
+      if (job.tool === "review") {
+        const result = await options.backend.review({
+          ...(job.input as BackendReviewRequest),
+          onProgress
+        });
+        return { result, threadId: result.threadId, ...(result.turnId ? { turnId: result.turnId } : {}) };
+      }
+      if (["task", "resume", "adversarial_review"].includes(job.tool)) {
+        const result = await options.backend.task({
+          ...(job.input as BackendTaskRequest),
+          onProgress
+        });
+        return { result, threadId: result.threadId, ...(result.turnId ? { turnId: result.turnId } : {}) };
+      }
+      if (job.tool === "transfer") {
+        const input = job.input as {
+          cwd: string;
+          sourcePath: string;
+          cleanupSource?: boolean;
+          cleanupRoot?: string;
+        };
+        try {
+          const result = await options.backend.transfer({ ...input, onProgress });
+          return { result, threadId: result.threadId };
+        } finally {
+          if (input.cleanupSource) await unlink(input.sourcePath).catch(() => undefined);
+          if (input.cleanupRoot) await rm(input.cleanupRoot, { recursive: true, force: true });
+        }
+      }
+      throw new Error(`Unsupported job tool: ${job.tool}`);
+    };
+    const executor = options.executor ?? inlineExecutor;
+    const guardedExecutor: JobExecutor = async (job, signal, progress) => {
+      const inputCwd = (job.input as { cwd?: unknown } | undefined)?.cwd;
+      const currentCwd = this.#policy.resolve(typeof inputCwd === "string" ? inputCwd : job.repoRoot);
+      const currentRoot = resolveRepositoryRoot(currentCwd);
+      if (currentRoot !== job.repoRoot) throw new Error("Workspace changed after the Job was queued.");
+      return executor(job, signal, progress);
+    };
+    this.#scheduler = new JobScheduler(this.#store, guardedExecutor, {
+      ...(options.onExecutionError ? { onExecutionError: options.onExecutionError } : {})
+    });
+  }
+
+  start(): void {
+    if (this.#started) return;
+    this.#started = true;
+    for (const job of this.#store.listQueued()) this.#scheduler.enqueue(job.jobId);
+  }
+
+  configureClient(clientId: string, allowedRoots: string[], maxActiveJobs: number): void {
+    if (allowedRoots.length === 0) throw new Error("Client must have at least one allowed root.");
+    this.#clientRoots.set(clientId, allowedRoots.map((root) => this.#policy.resolve(root)));
+    this.#scheduler.setClientLimit(clientId, maxActiveJobs);
+  }
+
+  async submitTransfer(
+    ownerClientId: string,
+    input: { cwd: string; sourcePath?: string; uploadId?: string }
+  ): Promise<JobRecord> {
+    if (Boolean(input.sourcePath) === Boolean(input.uploadId)) {
+      throw new Error("Provide exactly one of sourcePath or uploadId.");
+    }
+    const cwd = this.#resolveClientPath(ownerClientId, input.cwd);
+    const repoRoot = resolveRepositoryRoot(cwd);
+    if (!this.#uploadStore) throw new Error("Transcript upload is not configured.");
+    const upload = input.uploadId
+      ? this.#uploadStore.take(ownerClientId, input.uploadId)
+      : await this.#uploadStore.ingest(
+          ownerClientId,
+          createReadStream(resolveHostTranscript(input.sourcePath as string, this.#transcriptRoot))
+        );
+    const sourcePath = upload.path;
+    const job = this.#store.create({
+      ownerClientId,
+      tool: "transfer",
+      repoRoot,
+      input: {
+        cwd,
+        sourcePath,
+        cleanupSource: true,
+        cleanupRoot: upload.cleanupRoot
+      }
+    });
+    this.#scheduler.enqueue(job.jobId);
+    return job;
+  }
+
+  submitTask(
+    ownerClientId: string,
+    input: {
+      cwd: string;
+      prompt: string;
+      readOnly?: boolean;
+      model?: string;
+      effort?: string;
+      shared?: boolean;
+    }
+  ): JobRecord {
+    return this.#submitCodexTask(ownerClientId, "task", input);
+  }
+
+  claimStopGate(
+    ownerClientId: string,
+    input: { cwd: string; sessionKey: string; fingerprint: string; prompt: string }
+  ): { job: JobRecord; reused: boolean } {
+    const digest = /^[a-f0-9]{64}$/;
+    if (!digest.test(input.sessionKey) || !digest.test(input.fingerprint)) {
+      throw new Error("Stop gate session key and fingerprint must be lowercase SHA-256 digests.");
+    }
+    const cwd = this.#resolveClientPath(ownerClientId, input.cwd);
+    const repoRoot = resolveRepositoryRoot(cwd);
+    const claimed = this.#store.claimStopGate({
+      ownerClientId,
+      sessionKey: input.sessionKey,
+      fingerprint: input.fingerprint,
+      repoRoot,
+      input: { cwd, prompt: input.prompt, readOnly: true }
+    });
+    if (claimed.supersededJobId) this.#scheduler.cancel(claimed.supersededJobId);
+    if (!claimed.reused) this.#scheduler.enqueue(claimed.job.jobId);
+    return { job: claimed.job, reused: claimed.reused };
+  }
+
+  submitAdversarialReview(
+    ownerClientId: string,
+    input: { cwd: string; focus?: string; model?: string }
+  ): JobRecord {
+    const focus = input.focus?.trim() || "Challenge the implementation, tradeoffs, and hidden assumptions.";
+    return this.#submitCodexTask(ownerClientId, "adversarial_review", {
+      cwd: input.cwd,
+      prompt: `Perform a strict read-only adversarial review of the current repository changes. ${focus} Return prioritized, concrete findings with file and line references. Do not modify files.`,
+      readOnly: true,
+      ...(input.model ? { model: input.model } : {})
+    });
+  }
+
+  resume(
+    ownerClientId: string,
+    input: { jobId?: string; threadId?: string; prompt: string; readOnly?: boolean }
+  ): JobRecord {
+    const source = input.jobId
+      ? this.#accessible(ownerClientId, input.jobId)
+      : input.threadId
+        ? this.#store.findAccessibleByThread(ownerClientId, input.threadId)
+        : undefined;
+    if (!source?.threadId) throw new Error("A completed owned job with a thread id is required.");
+    if (source.status === "queued" || source.status === "running") {
+      throw new Error("The source thread is still running and cannot be resumed concurrently.");
+    }
+    const sourceInput = (source.input ?? {}) as { readOnly?: boolean; cwd?: string };
+    const readOnly =
+      source.tool === "review" ||
+      source.tool === "adversarial_review" ||
+      source.tool === "transfer" ||
+      sourceInput.readOnly;
+    return this.#submitCodexTask(ownerClientId, "resume", {
+      cwd: sourceInput.cwd ?? source.repoRoot,
+      prompt: input.prompt,
+      readOnly: Boolean(readOnly || input.readOnly),
+      resumeThreadId: source.threadId
+    });
+  }
+
+  submitReview(
+    ownerClientId: string,
+    input: { cwd: string; target: BackendReviewRequest["target"]; model?: string; shared?: boolean }
+  ): JobRecord {
+    const cwd = this.#resolveClientPath(ownerClientId, input.cwd);
+    const repoRoot = resolveRepositoryRoot(cwd);
+    const job = this.#store.create({
+      ownerClientId,
+      tool: "review",
+      repoRoot,
+      ...(input.shared === undefined ? {} : { shared: input.shared }),
+      input: { cwd, target: input.target, ...(input.model ? { model: input.model } : {}) }
+    });
+    this.#scheduler.enqueue(job.jobId);
+    return job;
+  }
+
+  status(ownerClientId: string, jobId: string): JobRecord {
+    return this.#owned(ownerClientId, jobId);
+  }
+
+  async waitStatus(
+    ownerClientId: string,
+    jobId: string,
+    options: { waitMs?: number; afterSeq?: number } = {}
+  ): Promise<{ job: JobRecord; events: JobEvent[]; nextSeq: number }> {
+    const waitMs = Math.min(Math.max(options.waitMs ?? 0, 0), 30_000);
+    const afterSeq = Math.max(options.afterSeq ?? 0, 0);
+    const deadline = Date.now() + waitMs;
+    while (true) {
+      const job = this.#owned(ownerClientId, jobId);
+      const events = this.#store.events(jobId, afterSeq);
+      if (events.length > 0 || isTerminal(job) || Date.now() >= deadline) {
+        return {
+          job,
+          events,
+          nextSeq: events.at(-1)?.seq ?? afterSeq
+        };
+      }
+      await new Promise((resolve) => setTimeout(resolve, Math.min(50, deadline - Date.now())));
+    }
+  }
+
+  result(ownerClientId: string, jobId: string): JobRecord {
+    const job = this.#owned(ownerClientId, jobId);
+    if (!["completed", "failed", "cancelled", "interrupted"].includes(job.status)) {
+      throw new Error(`Job is not terminal: ${job.status}`);
+    }
+    if (job.status === "completed" && job.result === undefined) {
+      throw new Error("Job result has expired.");
+    }
+    const serialized = job.result === undefined ? "" : JSON.stringify(job.result);
+    if (!this.#artifactStore || Buffer.byteLength(serialized) <= 512 * 1024) return job;
+    const artifact = this.#artifactStore.put(job.jobId, serialized);
+    return {
+      ...job,
+      result: {
+        artifact,
+        preview: serialized.slice(0, 4_000),
+        note: "Full result is available through the artifact tool in base64 chunks."
+      }
+    };
+  }
+
+  artifact(ownerClientId: string, artifactId: string, offset = 0, limit = 65_536) {
+    const job = this.#owned(ownerClientId, artifactId);
+    if (job.result === undefined) throw new Error("Job has no result artifact.");
+    if (!this.#artifactStore) throw new Error("Artifact storage is not configured.");
+    this.#artifactStore.put(job.jobId, JSON.stringify(job.result));
+    return this.#artifactStore.read(artifactId, offset, limit);
+  }
+
+  async cancel(ownerClientId: string, jobId: string): Promise<{ state: string; job: JobRecord }> {
+    const original = this.#owned(ownerClientId, jobId);
+    const state = this.#scheduler.cancel(jobId);
+    if (original.tool === "transfer") {
+      if (state === "cancelled") await this.#cleanupTransfer(original);
+      else if (state === "cancelling") void this.#cleanupTransferWhenTerminal(jobId);
+    }
+    return { state, job: this.#store.require(jobId) };
+  }
+
+  shutdown(): Promise<void> {
+    return this.#scheduler.shutdown();
+  }
+
+  async #cleanupTransferWhenTerminal(jobId: string): Promise<void> {
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const job = this.#store.require(jobId);
+      if (isTerminal(job)) {
+        await this.#cleanupTransfer(job);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+
+  async #cleanupTransfer(job: JobRecord): Promise<void> {
+    const input = job.input as { cleanupRoot?: unknown; cleanupSource?: unknown; sourcePath?: unknown } | undefined;
+    if (typeof input?.cleanupRoot === "string") {
+      await rm(input.cleanupRoot, { recursive: true, force: true });
+    } else if (input?.cleanupSource && typeof input.sourcePath === "string") {
+      await unlink(input.sourcePath).catch(() => undefined);
+    }
+  }
+
+  #resolveClientPath(clientId: string, requested: string): string {
+    const roots = this.#clientRoots.get(clientId);
+    const candidate = this.#policy.resolve(requested);
+    if (roots) {
+      if (!roots.some((root) => candidate === root || candidate.startsWith(`${root}${path.sep}`))) {
+        throw new Error("Requested path is outside this client's allowed roots.");
+      }
+    }
+    return candidate;
+  }
+
+  #owned(ownerClientId: string, jobId: string): JobRecord {
+    const job = this.#store.require(jobId);
+    if (job.ownerClientId !== ownerClientId) throw new Error("Job does not belong to this client.");
+    return job;
+  }
+
+  #accessible(ownerClientId: string, jobId: string): JobRecord {
+    const job = this.#store.require(jobId);
+    if (job.ownerClientId !== ownerClientId && !job.shared) {
+      throw new Error("Job does not belong to this client and is not shared.");
+    }
+    return job;
+  }
+
+  #submitCodexTask(
+    ownerClientId: string,
+    tool: "task" | "resume" | "adversarial_review",
+    input: BackendTaskRequest & { shared?: boolean }
+  ): JobRecord {
+    const cwd = this.#resolveClientPath(ownerClientId, input.cwd);
+    const repoRoot = resolveRepositoryRoot(cwd);
+    const job = this.#store.create({
+      ownerClientId,
+      tool,
+      repoRoot,
+      ...(input.shared === undefined ? {} : { shared: input.shared }),
+      input: {
+        cwd,
+        prompt: input.prompt,
+        ...(input.readOnly === undefined ? {} : { readOnly: input.readOnly }),
+        ...(input.resumeThreadId ? { resumeThreadId: input.resumeThreadId } : {}),
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.effort ? { effort: input.effort } : {})
+      }
+    });
+    this.#scheduler.enqueue(job.jobId);
+    return job;
+  }
+}
+
+function isTerminal(job: JobRecord): boolean {
+  return ["completed", "failed", "cancelled", "interrupted"].includes(job.status);
+}

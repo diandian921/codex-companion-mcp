@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+coverage/
+.env
+.codex-companion/
+state/
+uploads/
+artifacts/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal

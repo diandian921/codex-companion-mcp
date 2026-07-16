@@ -1,0 +1,148 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import { JobStore } from "../../src/jobs/job-store.js";
+import { ArtifactStore } from "../../src/artifacts/artifact-store.js";
+
+test("job store persists legal transitions, events, and results", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-jobs-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dbPath = path.join(root, "jobs.sqlite3");
+  const store = new JobStore(dbPath);
+  t.after(() => store.close());
+
+  const job = store.create({ ownerClientId: "client-a", tool: "review", repoRoot: "/repo" });
+  assert.equal(job.status, "queued");
+  store.transition(job.jobId, "running", { workerPid: 123 });
+  assert.equal(store.appendEvent(job.jobId, "starting", "ready").seq, 1);
+  store.transition(job.jobId, "completed", { result: { reviewText: "ok" } });
+
+  const reopened = new JobStore(dbPath);
+  t.after(() => reopened.close());
+  assert.deepEqual(reopened.get(job.jobId)?.result, { reviewText: "ok" });
+  assert.equal(reopened.events(job.jobId)[0]?.summary, "ready");
+  assert.throws(() => reopened.transition(job.jobId, "running"), /Illegal job transition/);
+  const expiresAfter = new Date(Date.now() + 8 * 24 * 60 * 60 * 1_000);
+  const artifacts = new ArtifactStore(path.join(root, "artifacts"));
+  artifacts.put(job.jobId, JSON.stringify({ reviewText: "ok" }));
+  assert.deepEqual(reopened.expiredResultJobIds(expiresAfter), [job.jobId]);
+  for (const jobId of reopened.expiredResultJobIds(expiresAfter)) artifacts.remove(jobId);
+  assert.equal(reopened.pruneExpiredResults(expiresAfter), 1);
+  assert.equal(reopened.get(job.jobId)?.result, undefined);
+  assert.throws(() => artifacts.read(job.jobId, 0, 10), /ENOENT/);
+});
+
+test("startup reconciliation marks running jobs interrupted and preserves queued jobs", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-reconcile-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  const running = store.create({ ownerClientId: "a", tool: "task", repoRoot: "/one" });
+  const queued = store.create({ ownerClientId: "a", tool: "review", repoRoot: "/two" });
+  store.transition(running.jobId, "running", { workerPid: 999999 });
+
+  assert.equal(store.reconcileInterrupted(), 1);
+  assert.equal(store.get(running.jobId)?.status, "interrupted");
+  assert.equal(store.get(queued.jobId)?.status, "queued");
+  assert.deepEqual(store.listQueued().map((job) => job.jobId), [queued.jobId]);
+});
+
+test("client records persist allowed roots and per-client concurrency", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-client-policy-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  store.upsertClient({
+    clientId: "cc",
+    tokenHash: "a".repeat(64),
+    enabled: true,
+    capabilities: ["review"],
+    allowedRoots: ["/workspace/team"],
+    maxActiveJobs: 2
+  });
+  assert.deepEqual(store.listClients()[0], {
+    clientId: "cc",
+    tokenHash: "a".repeat(64),
+    enabled: true,
+    capabilities: ["review"],
+    allowedRoots: ["/workspace/team"],
+    maxActiveJobs: 2
+  });
+});
+
+test("Stop gate leases atomically reuse active and matching completed Jobs", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-stop-gate-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  let now = 1_000;
+  const store = new JobStore(path.join(root, "jobs.sqlite3"), { now: () => now });
+  t.after(() => store.close());
+  const base = {
+    ownerClientId: "cc",
+    sessionKey: "a".repeat(64),
+    fingerprint: "b".repeat(64),
+    repoRoot: "/repo",
+    input: { cwd: "/repo", prompt: "gate", readOnly: true }
+  };
+
+  const first = store.claimStopGate(base);
+  assert.equal(first.reused, false);
+  assert.equal(first.job.status, "queued");
+  const duplicate = store.claimStopGate(base);
+  assert.equal(duplicate.reused, true);
+  assert.equal(duplicate.job.jobId, first.job.jobId);
+
+  const changedWhileActive = store.claimStopGate({ ...base, fingerprint: "c".repeat(64) });
+  assert.equal(changedWhileActive.reused, false);
+  assert.notEqual(changedWhileActive.job.jobId, first.job.jobId);
+  assert.equal(changedWhileActive.supersededJobId, first.job.jobId);
+  const duplicateChanged = store.claimStopGate({ ...base, fingerprint: "c".repeat(64) });
+  assert.equal(duplicateChanged.reused, true);
+  assert.equal(duplicateChanged.job.jobId, changedWhileActive.job.jobId);
+
+  store.transition(first.job.jobId, "cancelled");
+  store.transition(changedWhileActive.job.jobId, "running");
+  store.transition(changedWhileActive.job.jobId, "completed", { result: { finalMessage: "ALLOW: ok" } });
+  assert.equal(
+    store.claimStopGate({ ...base, fingerprint: "c".repeat(64) }).job.jobId,
+    changedWhileActive.job.jobId
+  );
+
+  const changedAfterCompletion = store.claimStopGate(base);
+  assert.equal(changedAfterCompletion.reused, false);
+  assert.notEqual(changedAfterCompletion.job.jobId, changedWhileActive.job.jobId);
+  store.transition(changedAfterCompletion.job.jobId, "running");
+  store.transition(changedAfterCompletion.job.jobId, "failed", { errorCode: "TEST", errorMessage: "failed" });
+  const retry = store.claimStopGate(base);
+  assert.equal(retry.reused, false);
+  assert.notEqual(retry.job.jobId, changedAfterCompletion.job.jobId);
+
+  store.transition(retry.job.jobId, "cancelled");
+  now += 60 * 60 * 1_000 + 1;
+  assert.equal(store.pruneExpiredStopGateLeases(), 1);
+});
+
+test("an active Stop gate lease survives closing and reopening SQLite", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-stop-gate-restart-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dbPath = path.join(root, "jobs.sqlite3");
+  const input = {
+    ownerClientId: "cc",
+    sessionKey: "d".repeat(64),
+    fingerprint: "e".repeat(64),
+    repoRoot: "/repo",
+    input: { cwd: "/repo", prompt: "gate", readOnly: true }
+  };
+  const original = new JobStore(dbPath);
+  const first = original.claimStopGate(input);
+  original.close();
+
+  const reopened = new JobStore(dbPath);
+  t.after(() => reopened.close());
+  const recovered = reopened.claimStopGate(input);
+  assert.equal(recovered.reused, true);
+  assert.equal(recovered.job.jobId, first.job.jobId);
+  assert.equal(recovered.job.status, "queued");
+});

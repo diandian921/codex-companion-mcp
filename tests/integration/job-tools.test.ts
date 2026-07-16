@@ -1,0 +1,542 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { Readable } from "node:stream";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { execFileSync } from "node:child_process";
+
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+
+import type { CodexBackend } from "../../src/backend/codex-backend.js";
+import { JobStore } from "../../src/jobs/job-store.js";
+import { createCompanionMcpServer } from "../../src/mcp/create-server.js";
+import { WorkspacePolicy } from "../../src/policy/workspace-policy.js";
+import { CompanionService } from "../../src/service/companion-service.js";
+import { ArtifactStore } from "../../src/artifacts/artifact-store.js";
+import { UploadStore } from "../../src/transfer/upload-store.js";
+
+test("review returns quickly and status/result survive the original MCP call", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-tools-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  let release!: () => void;
+  const backend: CodexBackend = {
+    async probe() {
+      return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" };
+    },
+    async review(request) {
+      request.onProgress?.({ phase: "reviewing", message: "review started" });
+      await new Promise<void>((resolve) => (release = resolve));
+      return { status: 0, threadId: "11111111-1111-4111-8111-111111111111", reviewText: "ok", stderr: "" };
+    },
+    async task() {
+      throw new Error("task is not used by this test");
+    },
+    async transfer() {
+      throw new Error("transfer is not used by this test");
+    }
+  };
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  const service = new CompanionService({
+    backend,
+    store,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] })
+  });
+  const server = createCompanionMcpServer({
+    backend,
+    publicRoots: ["/workspace"],
+    service,
+    clientId: "client-a"
+  });
+  const client = new Client({ name: "job-client", version: "1.0.0" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  t.after(async () => {
+    await client.close();
+    await server.close();
+  });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+
+  const reviewSchema = JSON.stringify(
+    (await client.listTools()).tools.find((tool) => tool.name === "review")?.inputSchema
+  );
+  for (const target of ["uncommittedChanges", "baseBranch", "commit", "custom"]) {
+    assert.match(reviewSchema, new RegExp(target));
+  }
+
+  const submitted = await client.callTool({
+    name: "review",
+    arguments: { cwd: "/workspace", target: { type: "uncommittedChanges" } }
+  });
+  const jobId = String((submitted.structuredContent as { jobId: string }).jobId);
+  const progressMessages: string[] = [];
+  const running = await client.callTool(
+    { name: "status", arguments: { jobId, waitMs: 1_000, afterSeq: 0 } },
+    undefined,
+    { onprogress: (progress) => progressMessages.push(String(progress.message)) }
+  );
+  const runningBody = running.structuredContent as {
+    job: { status: string };
+    events: Array<{ seq: number; phase: string }>;
+    nextSeq: number;
+  };
+  assert.equal(runningBody.job.status, "running");
+  assert.equal(runningBody.events[0]?.phase, "reviewing");
+  assert.equal(runningBody.nextSeq, runningBody.events[0]?.seq);
+  assert.match(progressMessages[0] ?? "", /reviewing: review started/);
+  release();
+  await eventually(async () => {
+    const result = await client.callTool({
+      name: "status",
+      arguments: { jobId, afterSeq: runningBody.nextSeq }
+    });
+    return (result.structuredContent as { job?: { status?: string } })?.job?.status === "completed";
+  });
+  const result = await client.callTool({ name: "result", arguments: { jobId } });
+  assert.equal(
+    ((result.structuredContent as { result: { reviewText: string } }).result).reviewText,
+    "ok"
+  );
+  assert.throws(() => service.status("client-b", jobId), /does not belong/);
+});
+
+test("Stop gate MCP acquisition is atomic and available to review-only clients", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-stop-gate-tool-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const requests: Array<{ readOnly?: boolean; prompt: string }> = [];
+  const backend: CodexBackend = {
+    async probe() {
+      return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" };
+    },
+    async review() { throw new Error("unused"); },
+    async task() { throw new Error("custom executor is used"); },
+    async transfer() { throw new Error("unused"); }
+  };
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  const service = new CompanionService({
+    backend,
+    store,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] }),
+    executor: async (job, signal) => {
+      requests.push(job.input as { readOnly?: boolean; prompt: string });
+      if (requests.length === 1) {
+        await new Promise<void>((_resolve, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+        );
+      }
+      return {
+        result: { finalMessage: "ALLOW: verified" },
+        threadId: "33333333-3333-4333-8333-333333333333"
+      };
+    }
+  });
+  const server = createCompanionMcpServer({
+    backend,
+    publicRoots: ["/workspace"],
+    service,
+    clientId: "reviewer",
+    capabilities: ["review"]
+  });
+  const client = new Client({ name: "stop-gate-client", version: "1.0.0" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await client.close(); await server.close(); });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  const arguments_ = {
+    cwd: "/workspace",
+    sessionKey: "a".repeat(64),
+    fingerprint: "b".repeat(64),
+    prompt: "read-only final gate"
+  };
+  const first = await client.callTool({ name: "stop_gate_acquire", arguments: arguments_ });
+  const second = await client.callTool({ name: "stop_gate_acquire", arguments: arguments_ });
+  const firstBody = first.structuredContent as { job: { jobId: string }; reused: boolean };
+  const secondBody = second.structuredContent as { job: { jobId: string }; reused: boolean };
+  assert.equal(firstBody.reused, false);
+  assert.equal(secondBody.reused, true);
+  assert.equal(secondBody.job.jobId, firstBody.job.jobId);
+  await eventually(async () => requests.length === 1);
+  assert.equal(requests[0]?.readOnly, true);
+  const replacement = await client.callTool({
+    name: "stop_gate_acquire",
+    arguments: { ...arguments_, fingerprint: "c".repeat(64), prompt: "new response gate" }
+  });
+  const replacementBody = replacement.structuredContent as { job: { jobId: string }; reused: boolean };
+  assert.equal(replacementBody.reused, false);
+  assert.notEqual(replacementBody.job.jobId, firstBody.job.jobId);
+  await eventually(async () => service.status("reviewer", firstBody.job.jobId).status === "cancelled");
+  await eventually(async () => service.status("reviewer", replacementBody.job.jobId).status === "completed");
+  assert.equal(requests.length, 2);
+});
+
+test("service re-enqueues persisted queued jobs but never re-runs interrupted jobs", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-recovery-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  const canonicalRoot = realpathSync(root);
+  const queued = store.create({
+    ownerClientId: "client",
+    tool: "task",
+    repoRoot: canonicalRoot,
+    input: { cwd: canonicalRoot, prompt: "queued" }
+  });
+  const interrupted = store.create({
+    ownerClientId: "client",
+    tool: "task",
+    repoRoot: path.join(canonicalRoot, "other"),
+    input: { cwd: canonicalRoot, prompt: "interrupted" }
+  });
+  store.transition(interrupted.jobId, "running");
+  store.reconcileInterrupted();
+  const executed: string[] = [];
+  const backend: CodexBackend = {
+    async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
+    async review() { throw new Error("unused"); },
+    async task(request) {
+      executed.push(request.prompt);
+      return { status: 0, threadId: "recovered", finalMessage: "ok", stderr: "", touchedFiles: [], commandExecutions: [] };
+    },
+    async transfer() { throw new Error("unused"); }
+  };
+  const service = new CompanionService({
+    backend,
+    store,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] })
+  });
+  service.start();
+  await eventually(async () => service.status("client", queued.jobId).status === "completed");
+  assert.deepEqual(executed, ["queued"]);
+  assert.equal(service.status("client", interrupted.jobId).status, "interrupted");
+});
+
+test("large terminal results become owner-bound bounded artifacts", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-artifact-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  const job = store.create({ ownerClientId: "owner", tool: "task", repoRoot: root });
+  store.transition(job.jobId, "running");
+  store.transition(job.jobId, "completed", { result: { finalMessage: "x".repeat(600_000) } });
+  const backend: CodexBackend = {
+    async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
+    async review() { throw new Error("unused"); },
+    async task() { throw new Error("unused"); },
+    async transfer() { throw new Error("unused"); }
+  };
+  const service = new CompanionService({
+    backend,
+    store,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] }),
+    artifactStore: new ArtifactStore(path.join(root, "artifacts"))
+  });
+  const result = service.result("owner", job.jobId);
+  const artifactId = String((result.result as { artifact: { artifactId: string } }).artifact.artifactId);
+  const chunk = service.artifact("owner", artifactId, 0, 1_024);
+  assert.equal(chunk.offset, 0);
+  assert.equal(chunk.nextOffset, 1_024);
+  assert.equal(Buffer.from(chunk.data, "base64").byteLength, 1_024);
+  assert.throws(() => service.artifact("other", artifactId), /does not belong/);
+});
+
+test("a queued Job revalidates its repo and rejects a symlink swap before execution", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-toctou-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, "first"));
+  mkdirSync(path.join(root, "queued"));
+  const outside = mkdtempSync(path.join(tmpdir(), "companion-outside-"));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  let release!: () => void;
+  const executed: string[] = [];
+  const backend: CodexBackend = {
+    async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
+    async review() { throw new Error("unused"); },
+    async task() { throw new Error("unused"); },
+    async transfer() { throw new Error("unused"); }
+  };
+  const service = new CompanionService({
+    backend,
+    store,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] }),
+    executor: async (job) => {
+      executed.push(job.repoRoot);
+      if (executed.length === 1) await new Promise<void>((resolve) => (release = resolve));
+      return { result: { ok: true } };
+    }
+  });
+  const first = service.submitTask("client", { cwd: "/workspace/first", prompt: "first" });
+  const queued = service.submitTask("client", { cwd: "/workspace/queued", prompt: "queued" });
+  await eventually(async () => service.status("client", first.jobId).status === "running");
+  rmSync(path.join(root, "queued"), { recursive: true, force: true });
+  symlinkSync(outside, path.join(root, "queued"));
+  release();
+  await eventually(async () => service.status("client", queued.jobId).status === "failed");
+  assert.equal(executed.length, 1);
+  assert.match(service.status("client", queued.jobId).errorMessage ?? "", /escapes|symbolic link/i);
+});
+
+test("different subdirectories of one Git repository share the same repo lock", async (t) => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-repo-root-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  mkdirSync(path.join(root, "a"));
+  mkdirSync(path.join(root, "b"));
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  const releases: Array<() => void> = [];
+  const started: string[] = [];
+  const backend: CodexBackend = {
+    async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
+    async review() { throw new Error("unused"); },
+    async task() { throw new Error("unused"); },
+    async transfer() { throw new Error("unused"); }
+  };
+  const service = new CompanionService({
+    backend,
+    store,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] }),
+    executor: async (job) => {
+      started.push(job.jobId);
+      await new Promise<void>((resolve) => releases.push(resolve));
+      return { result: { ok: true } };
+    }
+  });
+  const one = service.submitTask("one", { cwd: "/workspace/a", prompt: "one" });
+  const two = service.submitTask("two", { cwd: "/workspace/b", prompt: "two" });
+  await eventually(async () => started.length === 1);
+  releases.shift()?.();
+  await eventually(async () => started.length === 2);
+  releases.shift()?.();
+  await eventually(async () => service.status("two", two.jobId).status === "completed");
+  assert.equal(service.status("one", one.jobId).repoRoot, root);
+  assert.equal(service.status("two", two.jobId).repoRoot, root);
+});
+
+test("a review-only MCP client cannot start a write task", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-readonly-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const backend: CodexBackend = {
+    async probe() {
+      return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" };
+    },
+    async review() { throw new Error("unused"); },
+    async task() { throw new Error("must not start"); },
+    async transfer() { throw new Error("unused"); }
+  };
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  const service = new CompanionService({
+    backend,
+    store,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] })
+  });
+  const server = createCompanionMcpServer({
+    backend,
+    publicRoots: ["/workspace"],
+    service,
+    clientId: "readonly",
+    capabilities: ["review", "transfer"]
+  });
+  const client = new Client({ name: "readonly", version: "1.0.0" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await client.close(); await server.close(); });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  const result = await client.callTool({
+    name: "task",
+    arguments: { cwd: "/workspace", prompt: "write" }
+  });
+  assert.equal(result.isError, true);
+  assert.equal(
+    ((result.structuredContent as { error?: { code?: string } })?.error?.code),
+    "FORBIDDEN"
+  );
+  const content = result.content as Array<{ type: string; text?: string }>;
+  assert.match(content[0]?.type === "text" ? content[0].text ?? "" : "", /lacks required capability/);
+  const hostPathTransfer = await client.callTool({
+    name: "transfer",
+    arguments: { cwd: "/workspace", sourcePath: "/host/secret.jsonl" }
+  });
+  assert.equal(hostPathTransfer.isError, true);
+  assert.equal(
+    ((hostPathTransfer.structuredContent as { error?: { code?: string } })?.error?.code),
+    "FORBIDDEN"
+  );
+});
+
+test("another authorized client can resume an explicitly shared thread but not a private one", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-shared-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const backend: CodexBackend = {
+    async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
+    async review() { throw new Error("unused"); },
+    async task(request) {
+      return {
+        status: 0,
+        threadId: request.resumeThreadId ?? "22222222-2222-4222-8222-222222222222",
+        finalMessage: request.resumeThreadId ? "continued" : "started",
+        stderr: "",
+        touchedFiles: [],
+        commandExecutions: []
+      };
+    },
+    async transfer() { throw new Error("unused"); }
+  };
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  const service = new CompanionService({
+    backend,
+    store,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] })
+  });
+  const shared = service.submitTask("host", { cwd: "/workspace", prompt: "start", shared: true });
+  const privateJob = service.submitTask("host", { cwd: "/workspace", prompt: "private" });
+  await eventually(async () => service.status("host", shared.jobId).status === "completed");
+  await eventually(async () => service.status("host", privateJob.jobId).status === "completed");
+  const resumed = service.resume("cc", { jobId: shared.jobId, prompt: "continue" });
+  await eventually(async () => service.status("cc", resumed.jobId).status === "completed");
+  assert.throws(() => service.resume("cc", { jobId: privateJob.jobId, prompt: "steal" }), /not shared/);
+});
+
+test("client roots are checked after symlink resolution and also constrain shared resume", async (t) => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-client-roots-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, "team-a"));
+  mkdirSync(path.join(root, "team-b"));
+  symlinkSync(path.join(root, "team-b"), path.join(root, "team-a", "escape"));
+  const backend: CodexBackend = {
+    async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
+    async review() { throw new Error("unused"); },
+    async task(request) {
+      return { status: 0, threadId: request.resumeThreadId ?? "team-a-thread", finalMessage: "ok", stderr: "", touchedFiles: [], commandExecutions: [] };
+    },
+    async transfer() { throw new Error("unused"); }
+  };
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  const service = new CompanionService({
+    backend,
+    store,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] })
+  });
+  service.configureClient("a", ["/workspace/team-a"], 1);
+  service.configureClient("b", ["/workspace/team-b"], 1);
+  assert.throws(
+    () => service.submitTask("a", { cwd: "/workspace/team-a/escape", prompt: "escape" }),
+    /outside this client's allowed roots/i
+  );
+  const shared = service.submitTask("a", { cwd: "/workspace/team-a", prompt: "start", shared: true });
+  await eventually(async () => service.status("a", shared.jobId).status === "completed");
+  assert.throws(
+    () => service.resume("b", { jobId: shared.jobId, prompt: "cross-root" }),
+    /outside this client's allowed roots/i
+  );
+});
+
+test("a transferred thread can only resume read-only", async (t) => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-transfer-resume-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const requests: Array<{ readOnly?: boolean }> = [];
+  const backend: CodexBackend = {
+    async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
+    async review() { throw new Error("unused"); },
+    async task(request) {
+      requests.push(request);
+      return { status: 0, threadId: request.resumeThreadId ?? "unexpected", finalMessage: "ok", stderr: "", touchedFiles: [], commandExecutions: [] };
+    },
+    async transfer() { throw new Error("unused"); }
+  };
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  const imported = store.create({
+    ownerClientId: "owner",
+    tool: "transfer",
+    repoRoot: root,
+    input: { cwd: root }
+  });
+  store.transition(imported.jobId, "running");
+  store.transition(imported.jobId, "completed", { threadId: "transfer-thread", result: { ok: true } });
+  const service = new CompanionService({
+    backend,
+    store,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] })
+  });
+  const resumed = service.resume("owner", { jobId: imported.jobId, prompt: "continue" });
+  await eventually(async () => service.status("owner", resumed.jobId).status === "completed");
+  assert.equal(requests[0]?.readOnly, true);
+});
+
+test("a running source thread cannot be resumed concurrently", async (t) => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-running-resume-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  const source = store.create({ ownerClientId: "owner", tool: "task", repoRoot: root, input: { cwd: root } });
+  store.transition(source.jobId, "running");
+  store.updateRuntime(source.jobId, { threadId: "thread-still-running", turnId: "turn-still-running" });
+  const backend: CodexBackend = {
+    async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
+    async review() { throw new Error("unused"); },
+    async task() { throw new Error("unused"); },
+    async transfer() { throw new Error("unused"); }
+  };
+  const service = new CompanionService({
+    backend,
+    store,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] })
+  });
+  assert.throws(() => service.resume("owner", { jobId: source.jobId, prompt: "race" }), /still running/i);
+  await service.shutdown();
+});
+
+test("cancelling a queued transfer removes its consumed upload", async (t) => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-transfer-cancel-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const backend: CodexBackend = {
+    async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
+    async review() { throw new Error("unused"); },
+    async task() { throw new Error("unused"); },
+    async transfer() { throw new Error("unused"); }
+  };
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  const uploadStore = new UploadStore({ root: path.join(root, "uploads") });
+  const service = new CompanionService({
+    backend,
+    store,
+    uploadStore,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] }),
+    executor: async (_job, signal) => {
+      await new Promise<void>((_resolve, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+      );
+      return { result: null };
+    }
+  });
+  t.after(() => void service.shutdown());
+  const blocker = service.submitTask("owner", { cwd: "/workspace", prompt: "block" });
+  await eventually(async () => service.status("owner", blocker.jobId).status === "running");
+  const upload = await uploadStore.ingest(
+    "owner",
+    Readable.from([`${JSON.stringify({ sessionId: "queued-transfer" })}\n`])
+  );
+  const transfer = await service.submitTransfer("owner", { cwd: "/workspace", uploadId: upload.uploadId });
+  assert.equal(service.status("owner", transfer.jobId).status, "queued");
+  assert.equal(existsSync(upload.cleanupRoot), true);
+  await service.cancel("owner", transfer.jobId);
+  assert.equal(existsSync(upload.cleanupRoot), false);
+  await service.cancel("owner", blocker.jobId);
+});
+
+async function eventually(predicate: () => Promise<boolean>): Promise<void> {
+  const deadline = Date.now() + 2_000;
+  while (!(await predicate())) {
+    if (Date.now() > deadline) throw new Error("condition not reached");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}

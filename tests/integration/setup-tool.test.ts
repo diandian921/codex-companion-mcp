@@ -1,0 +1,61 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+
+import type { CodexBackend } from "../../src/backend/codex-backend.js";
+import { createCompanionMcpServer } from "../../src/mcp/create-server.js";
+
+test("an MCP client can inspect host Codex readiness through setup", async (t) => {
+  const backend: CodexBackend = {
+    async probe() {
+      return {
+        available: true,
+        authenticated: true,
+        codexVersion: "0.144.1",
+        backend: "app-server"
+      };
+    },
+    async review() {
+      throw new Error("review is not used by this test");
+    },
+    async task() {
+      throw new Error("task is not used by this test");
+    },
+    async transfer() {
+      throw new Error("transfer is not used by this test");
+    }
+  };
+
+  const server = createCompanionMcpServer({
+    backend,
+    publicRoots: ["/workspace"]
+  });
+  const client = new Client({ name: "test-client", version: "1.0.0" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+  t.after(async () => {
+    await client.close();
+    await server.close();
+  });
+
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+
+  const tools = await client.listTools();
+  assert.ok(tools.tools.some((tool) => tool.name === "setup"));
+
+  const result = await client.callTool({ name: "setup", arguments: {} });
+  assert.deepEqual(result.structuredContent, {
+    ready: true,
+    serverVersion: "0.1.0",
+    codexVersion: "0.144.1",
+    authenticated: true,
+    backend: "app-server",
+    allowedRoots: ["/workspace"],
+    capabilities: [
+      "review", "adversarial_review", "stop_gate_acquire", "task", "resume", "status", "result", "artifact", "cancel", "transfer"
+    ]
+  });
+});

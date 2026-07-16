@@ -1,0 +1,21 @@
+{
+  "name": "codex-companion-local",
+  "owner": {
+    "name": "Local"
+  },
+  "metadata": {
+    "description": "Local Codex Companion MCP plugin marketplace.",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "codex-mcp",
+      "description": "Use the authenticated host Codex runtime through Codex Companion MCP.",
+      "version": "0.1.0",
+      "author": {
+        "name": "OpenAI upstream + local MCP transport"
+      },
+      "source": "./claude-plugin"
+    }
+  ]
+}

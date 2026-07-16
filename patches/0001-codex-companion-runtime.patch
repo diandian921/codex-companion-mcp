@@ -1,0 +1,249 @@
+Subject: [local] Isolate Codex App Server jobs and support gateway lifecycle
+
+Applies to openai/codex Claude plugin commit
+db52e28f4d9ded852ab3942cea316258ae4ef346.
+
+diff --git a/plugins/codex/scripts/lib/app-server.mjs b/plugins/codex/scripts/lib/app-server.mjs
+index 72b30a7..d1a8ae5 100644
+--- a/plugins/codex/scripts/lib/app-server.mjs
++++ b/plugins/codex/scripts/lib/app-server.mjs
+@@ -20,6 +20,7 @@ const PLUGIN_MANIFEST_URL = new URL("../../.claude-plugin/plugin.json", import.m
+ const PLUGIN_MANIFEST = JSON.parse(fs.readFileSync(PLUGIN_MANIFEST_URL, "utf8"));
+ 
+ export const BROKER_ENDPOINT_ENV = "CODEX_COMPANION_APP_SERVER_ENDPOINT";
++export const DISABLE_DOWNSTREAM_MCP_ENV = "CODEX_COMPANION_DISABLE_DOWNSTREAM_MCP";
+ export const BROKER_BUSY_RPC_CODE = -32001;
+ 
+ /** @type {ClientInfo} */
+@@ -187,9 +188,14 @@ class SpawnedCodexAppServerClient extends AppServerClientBase {
+   }
+ 
+   async initialize() {
+-    this.proc = spawn("codex", ["app-server"], {
++    const env = this.options.env ?? process.env;
++    const args =
++      env[DISABLE_DOWNSTREAM_MCP_ENV] === "1"
++        ? ["app-server", "-c", "mcp_servers={}", "-c", "plugins={}"]
++        : ["app-server"];
++    this.proc = spawn("codex", args, {
+       cwd: this.cwd,
+-      env: this.options.env ?? process.env,
++      env,
+       stdio: ["pipe", "pipe", "pipe"],
+       shell: process.platform === "win32" ? (process.env.SHELL || true) : false,
+       windowsHide: true
+diff --git a/plugins/codex/scripts/lib/codex.mjs b/plugins/codex/scripts/lib/codex.mjs
+index fead00c..6a63088 100644
+--- a/plugins/codex/scripts/lib/codex.mjs
++++ b/plugins/codex/scripts/lib/codex.mjs
+@@ -559,6 +559,16 @@ function applyTurnNotification(state, message) {
+ async function captureTurn(client, threadId, startRequest, options = {}) {
+   const state = createTurnCaptureState(threadId, options);
+   const previousHandler = client.notificationHandler;
++  let interruptPromise = null;
++  const interrupt = () => {
++    if (!state.turnId || interruptPromise) return;
++    interruptPromise = client.request("turn/interrupt", {
++      threadId: state.threadId,
++      turnId: state.turnId
++    }).catch(() => {});
++  };
++  const abort = () => interrupt();
++  options.signal?.addEventListener("abort", abort, { once: true });
+ 
+   client.setNotificationHandler((message) => {
+     if (!state.turnId) {
+@@ -588,6 +598,7 @@ async function captureTurn(client, threadId, startRequest, options = {}) {
+     if (state.turnId) {
+       state.threadTurnIds.set(state.threadId, state.turnId);
+     }
++    if (options.signal?.aborted) interrupt();
+     for (const message of state.bufferedNotifications) {
+       if (belongsToTurn(state, message)) {
+         applyTurnNotification(state, message);
+@@ -605,15 +616,16 @@ async function captureTurn(client, threadId, startRequest, options = {}) {
+ 
+     return await state.completion;
+   } finally {
++    options.signal?.removeEventListener("abort", abort);
+     clearCompletionTimer(state);
+     client.setNotificationHandler(previousHandler ?? null);
+   }
+ }
+ 
+-async function withAppServer(cwd, fn) {
++async function withAppServer(cwd, fn, env = process.env) {
+   let client = null;
+   try {
+-    client = await CodexAppServerClient.connect(cwd);
++    client = await CodexAppServerClient.connect(cwd, { disableBroker: true, env });
+     const result = await fn(client);
+     await client.close();
+     return result;
+@@ -632,7 +644,7 @@ async function withAppServer(cwd, fn) {
+       throw error;
+     }
+ 
+-    const directClient = await CodexAppServerClient.connect(cwd, { disableBroker: true });
++    const directClient = await CodexAppServerClient.connect(cwd, { disableBroker: true, env });
+     try {
+       return await fn(directClient);
+     } finally {
+@@ -641,8 +653,8 @@ async function withAppServer(cwd, fn) {
+   }
+ }
+ 
+-async function withDirectAppServer(cwd, fn) {
+-  const client = await CodexAppServerClient.connect(cwd, { disableBroker: true });
++async function withDirectAppServer(cwd, fn, env = process.env) {
++  const client = await CodexAppServerClient.connect(cwd, { disableBroker: true, env });
+   try {
+     return await fn(client);
+   } finally {
+@@ -650,16 +662,16 @@ async function withDirectAppServer(cwd, fn) {
+   }
+ }
+ 
+-function resolveCodexHome() {
+-  return path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"));
++function resolveCodexHome(env = process.env) {
++  return path.resolve(env.CODEX_HOME || path.join(os.homedir(), ".codex"));
+ }
+ 
+ function sourceContentSha256(sourcePath) {
+   return crypto.createHash("sha256").update(fs.readFileSync(sourcePath)).digest("hex");
+ }
+ 
+-function importedThreadIdForSource(sourcePath) {
+-  const ledgerPath = path.join(resolveCodexHome(), "external_agent_session_imports.json");
++function importedThreadIdForSource(sourcePath, env = process.env) {
++  const ledgerPath = path.join(resolveCodexHome(env), "external_agent_session_imports.json");
+   if (!fs.existsSync(ledgerPath)) {
+     return null;
+   }
+@@ -670,7 +682,8 @@ function importedThreadIdForSource(sourcePath) {
+   const match = records
+     .filter(
+       (record) =>
+-        record?.source_path === canonicalSource &&
++        typeof record?.source_path === "string" &&
++        canonicalizeExistingPath(record.source_path) === canonicalSource &&
+         record?.content_sha256 === contentSha256 &&
+         typeof record?.imported_thread_id === "string"
+     )
+@@ -678,6 +691,14 @@ function importedThreadIdForSource(sourcePath) {
+   return match?.imported_thread_id ?? null;
+ }
+ 
++function canonicalizeExistingPath(candidate) {
++  try {
++    return fs.realpathSync(candidate);
++  } catch {
++    return path.resolve(candidate);
++  }
++}
++
+ function externalAgentSessionMigration(sourcePath, cwd) {
+   return {
+     migrationItems: [
+@@ -720,15 +741,35 @@ async function requestExternalAgentSessionImport(client, params) {
+     rejectCompleted(new Error("Timed out waiting for Codex to finish importing the Claude session."));
+   }, EXTERNAL_AGENT_IMPORT_TIMEOUT_MS);
+ 
++  const beforeThreads = await listRecentThreadsForImport(client);
+   try {
+     await client.request("externalAgentConfig/import", params);
+     await completed;
++    const afterThreads = await listRecentThreadsForImport(client);
++    const changed = afterThreads.filter((thread) => {
++      const before = beforeThreads.find((candidate) => candidate.id === thread.id);
++      return !before || before.updatedAt !== thread.updatedAt;
++    });
++    return changed[0]?.id ?? null;
+   } finally {
+     clearTimeout(timeout);
+     client.setNotificationHandler(previousHandler ?? null);
+   }
+ }
+ 
++async function listRecentThreadsForImport(client) {
++  try {
++    const response = await client.request("thread/list", {
++      limit: 100,
++      sortKey: "updated_at",
++      archived: false
++    });
++    return Array.isArray(response?.data) ? response.data : [];
++  } catch {
++    return [];
++  }
++}
++
+ async function startThread(client, cwd, options = {}) {
+   const response = await client.request("thread/start", buildThreadParams(cwd, options));
+   const threadId = response.thread.id;
+@@ -1030,6 +1071,7 @@ export async function runAppServerReview(cwd, options = {}) {
+         }),
+       {
+         onProgress: options.onProgress,
++        signal: options.signal,
+         onResponse(response, state) {
+           if (response.reviewThreadId) {
+             state.threadIds.add(response.reviewThreadId);
+@@ -1052,7 +1094,7 @@ export async function runAppServerReview(cwd, options = {}) {
+       error: turnState.error,
+       stderr: cleanCodexStderr(client.stderr)
+     };
+-  });
++  }, options.env);
+ }
+ 
+ export async function importExternalAgentSession(cwd, options = {}) {
+@@ -1067,7 +1109,10 @@ export async function importExternalAgentSession(cwd, options = {}) {
+   return withDirectAppServer(cwd, async (client) => {
+     emitProgress(options.onProgress, "Importing Claude session into Codex.", "transferring");
+     try {
+-      await requestExternalAgentSessionImport(client, externalAgentSessionMigration(options.sourcePath, cwd));
++      var importedThreadId = await requestExternalAgentSessionImport(
++        client,
++        externalAgentSessionMigration(options.sourcePath, cwd)
++      );
+     } catch (error) {
+       if (error?.rpcCode === -32601) {
+         throw new Error(
+@@ -1077,7 +1122,7 @@ export async function importExternalAgentSession(cwd, options = {}) {
+       }
+       throw error;
+     }
+-    const threadId = importedThreadIdForSource(options.sourcePath);
++    const threadId = importedThreadId ?? importedThreadIdForSource(options.sourcePath, options.env);
+     if (!threadId) {
+       const stderr = cleanCodexStderr(client.stderr);
+       throw new Error(
+@@ -1089,7 +1134,7 @@ export async function importExternalAgentSession(cwd, options = {}) {
+       threadId,
+       stderr: cleanCodexStderr(client.stderr)
+     };
+-  });
++  }, options.env);
+ }
+ 
+ export async function runAppServerTurn(cwd, options = {}) {
+@@ -1140,7 +1185,7 @@ export async function runAppServerTurn(cwd, options = {}) {
+           effort: options.effort ?? null,
+           outputSchema: options.outputSchema ?? null
+         }),
+-      { onProgress: options.onProgress }
++      { onProgress: options.onProgress, signal: options.signal }
+     );
+ 
+     return {
+@@ -1156,7 +1201,7 @@ export async function runAppServerTurn(cwd, options = {}) {
+       touchedFiles: collectTouchedFiles(turnState.fileChanges),
+       commandExecutions: turnState.commandExecutions
+     };
+-  });
++  }, options.env);
+ }
+ 
+ export async function findLatestTaskThread(cwd) {
