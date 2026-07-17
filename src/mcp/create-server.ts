@@ -5,6 +5,7 @@ import * as z from "zod/v4";
 
 import type { CodexBackend } from "../backend/codex-backend.js";
 import type { CompanionService } from "../service/companion-service.js";
+import type { JobEvent } from "../jobs/job-store.js";
 import type { ClientCapability } from "../auth/token-authenticator.js";
 import type { ReadinessGate } from "../backend/readiness-gate.js";
 import { classifyError } from "../errors.js";
@@ -31,6 +32,10 @@ export type CompanionMcpServerOptions = {
   // Interval for request-liveness heartbeats sent during a silent `status` long-poll.
   // Must be smaller than the MCP client's inactivity timeout. Defaults to 3s.
   statusHeartbeatMs?: number;
+  // Longest a single `status` call blocks waiting for a job to finish when the caller supplies a
+  // progressToken (kept alive by heartbeats). A bare status(jobId) blocks for this whole window,
+  // so one call usually covers a whole job instead of a tight poll loop. Defaults to 120s.
+  statusMaxWaitMs?: number;
 };
 
 const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled", "interrupted"]);
@@ -127,7 +132,8 @@ export function createCompanionMcpServer(options: CompanionMcpServerOptions): Mc
       options.clientId ?? "local-client",
       new Set(options.capabilities ?? ["review", "write", "transfer"]),
       options.readiness,
-      options.statusHeartbeatMs ?? 3_000
+      options.statusHeartbeatMs ?? 3_000,
+      options.statusMaxWaitMs ?? 120_000
     );
   }
 
@@ -154,7 +160,8 @@ function registerJobTools(
   clientId: string,
   capabilities: Set<ClientCapability>,
   readiness?: ReadinessGate,
-  statusHeartbeatMs = 3_000
+  statusHeartbeatMs = 3_000,
+  statusMaxWaitMs = 120_000
 ): void {
   server.registerTool(
     "stop_gate_acquire",
@@ -209,10 +216,15 @@ function registerJobTools(
   server.registerTool(
     "status",
     {
-      description: "Inspect an owned Codex job without waiting for it to finish.",
+      description:
+        "Wait for an owned Codex job and return its state. With a progress-capable client this call " +
+        "BLOCKS until the job finishes or the wait window elapses (default ~2 min), streaming progress " +
+        "meanwhile — so call it ONCE after starting a job and read the result; do not poll it in a tight " +
+        "loop. It only returns early while still running if the wait window elapsed; call again then. " +
+        "Pass waitMs:0 for a single non-blocking check.",
       inputSchema: {
         jobId: z.string().uuid(),
-        waitMs: z.number().int().min(0).max(30_000).optional(),
+        waitMs: z.number().int().min(0).max(600_000).optional(),
         afterSeq: z.number().int().min(0).optional()
       },
       outputSchema: { job: jobRecordObject, events: z.array(jobEventObject), nextSeq: z.number() },
@@ -227,25 +239,32 @@ function registerJobTools(
           params: { progressToken: progressToken!, progress: ++progress, message }
         });
 
-      // Heartbeat mode: when the caller supplies a progressToken and asks us to wait, keep the
-      // request alive by emitting monotonic progress on the same response stream — real JobEvents
-      // as soon as they exist, and otherwise a liveness tick every statusHeartbeatMs during
-      // silence. Heartbeats only renew the client's inactivity timeout; the waitMs cap still holds.
-      if (progressToken !== undefined && (waitMs ?? 0) > 0) {
-        const deadline = Date.now() + Math.min(Math.max(waitMs ?? 0, 0), 30_000);
+      // Blocking mode: with a progressToken we wait until the job is terminal or the window elapses,
+      // streaming JobEvents (and liveness heartbeats during silence) as progress on the same
+      // response. We do NOT return early merely because events exist — that is what forced callers
+      // into a poll loop. A bare status(jobId) blocks for the full statusMaxWaitMs window; waitMs:0
+      // opts back into a single non-blocking check.
+      const requestedWait = waitMs ?? statusMaxWaitMs;
+      const cap = Math.min(Math.max(requestedWait, 0), statusMaxWaitMs);
+      if (progressToken !== undefined && cap > 0) {
+        const deadline = Date.now() + cap;
         let seq = Math.max(afterSeq ?? 0, 0);
+        const collected: JobEvent[] = [];
         while (true) {
           const remaining = deadline - Date.now();
           const slice = await service.waitStatus(clientId, jobId, {
             waitMs: Math.max(0, Math.min(statusHeartbeatMs, remaining)),
             afterSeq: seq
           });
-          for (const event of slice.events) await notify(`${event.phase}: ${event.summary}`);
-          seq = slice.nextSeq;
-          if (slice.events.length > 0 || TERMINAL_STATUSES.has(slice.job.status) || Date.now() >= deadline) {
-            return slice;
+          for (const event of slice.events) {
+            collected.push(event);
+            await notify(`${event.phase}: ${event.summary}`);
           }
-          await notify(`waiting: ${slice.job.status}`);
+          seq = slice.nextSeq;
+          if (TERMINAL_STATUSES.has(slice.job.status) || Date.now() >= deadline) {
+            return { job: slice.job, events: collected, nextSeq: seq };
+          }
+          if (slice.events.length === 0) await notify(`waiting: ${slice.job.status}`);
         }
       }
 

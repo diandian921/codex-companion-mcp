@@ -617,6 +617,53 @@ test("a job that dies mid-turn still surfaces its last full message as partialRe
   assert.equal(failed.partialResult, "THE COMPLETE REPORT BODY");
 });
 
+test("one status call blocks through progress events to terminal instead of returning early", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-status-block-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const backend: CodexBackend = {
+    async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
+    async review() { throw new Error("unused"); },
+    async task() { throw new Error("custom executor is used"); },
+    async transfer() { throw new Error("unused"); }
+  };
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  let release!: () => void;
+  const service = new CompanionService({
+    backend,
+    store,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] }),
+    // Emit a progress event while still running, then finish only once released.
+    executor: async (_job, _signal, progress) => {
+      progress({ phase: "running", summary: "working" });
+      await new Promise<void>((resolve) => (release = resolve));
+      return { result: { finalMessage: "done" } };
+    }
+  });
+  const server = createCompanionMcpServer({
+    backend, publicRoots: ["/workspace"], service, clientId: "client-a", statusHeartbeatMs: 20
+  });
+  const client = new Client({ name: "block-client", version: "1.0.0" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await client.close(); await server.close(); await service.shutdown(); store.close(); });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+
+  const submitted = await client.callTool({ name: "task", arguments: { cwd: "/workspace", prompt: "go" } });
+  const jobId = String((submitted.structuredContent as { jobId: string }).jobId);
+  await eventually(async () => service.status("client-a", jobId).status === "running");
+
+  const messages: string[] = [];
+  setTimeout(() => release(), 80);
+  // Single status call, no waitMs: it must wait past the "working" event to the terminal state.
+  const result = await client.callTool(
+    { name: "status", arguments: { jobId } },
+    undefined,
+    { onprogress: (progress) => messages.push(String(progress.message)) }
+  );
+  assert.equal((result.structuredContent as { job: { status: string } }).job.status, "completed");
+  assert.ok(messages.some((message) => /running: working/.test(message)), `events should stream as progress: ${JSON.stringify(messages)}`);
+});
+
 test("a silent status long-poll still emits liveness heartbeats on the same request", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-heartbeat-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

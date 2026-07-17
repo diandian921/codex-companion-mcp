@@ -90,7 +90,7 @@ MCP 工具面还提供两个工具：
 - recovery-only 的 `recent_jobs(cwd?, states?, limit?)`：只在 Client 丢失 `jobId`（如断线）时用来找回自己的 Job，仅返回 `jobId/kind/status/createdAt/updatedAt` 和有限安全摘要，不含 prompt、源码或结果，也不会重跑任务；正常流程不使用它，取回 `jobId` 后照常走 `status/result/cancel`。
 - `export_result(jobId, path)`（需 `write` 能力）：把某个已完成 Job 的结果文本（或最后一段捕获到的 partial）直接落盘到 workspace 内的绝对路径，**不必为了写文件而重跑一遍 Codex**。路径受与 Task 相同的 workspace 策略约束。
 
-Job 默认快速返回 `jobId`。`status(waitMs, afterSeq)` 支持最多 30 秒长轮询、事件游标和标准 MCP progress notification；等待期间即使没有新事件，也会在同一请求通道按 `statusHeartbeatMs`（默认 3 秒）发送单调的存活心跳，只续期 Client 的 inactivity timeout，不突破 `waitMs` 上限。daemon 重启时，排队 Job 继续调度；正在运行的 Job 标为 `interrupted`，不会自动重跑写操作。
+Job 默认快速返回 `jobId`。随后**调用一次** `status(jobId)` 即可等待完成：带 `progressToken` 时，`status` 会**阻塞到 Job 终态或等待窗口耗尽**（默认 120 秒，可用 `CODEX_COMPANION_STATUS_MAX_WAIT_MS` 覆盖），其间把 JobEvent 和静默心跳作为 MCP progress notification 流式推送，**不再一见到事件就返回**——因此一次调用通常覆盖整个 Job，避免模型反复轮询。仅当窗口耗尽而 Job 仍在运行时才会带非终态返回，此时再调一次即可；传 `waitMs:0` 可做一次非阻塞快照。心跳只续期 Client 的 inactivity timeout，不突破等待窗口上限。daemon 重启时，排队 Job 继续调度；正在运行的 Job 标为 `interrupted`，不会自动重跑写操作。
 
 **结果不会因为收尾崩溃而丢失**：worker 用带回调的 IPC 发送最终结果，确认 flush 后才断开（大结果不再被静默丢弃）；同时把最后一条完整 assistant 消息持续写入 Job 的有界 `partialResult` 列，因此即使 Job 在 finalize 阶段被杀，`status`/`result` 仍能交出最后一段完整文本。
 

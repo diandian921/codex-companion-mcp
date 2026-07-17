@@ -92,7 +92,10 @@ export function startDaemon(env: NodeJS.ProcessEnv = process.env) {
         service,
         clientId: client.clientId,
         capabilities: client.capabilities ?? [],
-        maxActiveJobs: client.maxActiveJobs ?? 1
+        maxActiveJobs: client.maxActiveJobs ?? 1,
+        ...(env.CODEX_COMPANION_STATUS_MAX_WAIT_MS
+          ? { statusMaxWaitMs: Number(env.CODEX_COMPANION_STATUS_MAX_WAIT_MS) }
+          : {})
       })
   });
   const host = env.CODEX_COMPANION_HOST ?? "127.0.0.1";
