@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { Readable } from "node:stream";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -471,6 +471,31 @@ test("a transferred thread can only resume read-only", async (t) => {
   assert.equal(requests[0]?.readOnly, true);
 });
 
+test("resuming a read-only thread with an explicit write request fails fast instead of downgrading", async (t) => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-resume-escalate-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const backend: CodexBackend = {
+    async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
+    async review() { throw new Error("unused"); },
+    async task() { throw new Error("must not run — the escalation must be rejected before enqueue"); },
+    async transfer() { throw new Error("unused"); }
+  };
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  const reviewJob = store.create({ ownerClientId: "owner", tool: "review", repoRoot: root, input: { cwd: root } });
+  store.transition(reviewJob.jobId, "running");
+  store.transition(reviewJob.jobId, "completed", { threadId: "review-thread", result: { reviewText: "ok" } });
+  const service = new CompanionService({
+    backend,
+    store,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] })
+  });
+  assert.throws(
+    () => service.resume("owner", { jobId: reviewJob.jobId, prompt: "now write files", readOnly: false }),
+    /cannot escalate a read-only thread/i
+  );
+});
+
 test("a running source thread cannot be resumed concurrently", async (t) => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-running-resume-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -531,6 +556,65 @@ test("cancelling a queued transfer removes its consumed upload", async (t) => {
   await service.cancel("owner", transfer.jobId);
   assert.equal(existsSync(upload.cleanupRoot), false);
   await service.cancel("owner", blocker.jobId);
+});
+
+test("export_result writes an existing job result into the workspace without a rerun", async (t) => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-export-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  let taskRuns = 0;
+  const backend: CodexBackend = {
+    async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
+    async review() { throw new Error("unused"); },
+    async task() {
+      taskRuns += 1;
+      return { status: 0, threadId: "55555555-5555-4555-8555-555555555555", finalMessage: "# Report\nfindings", stderr: "", touchedFiles: [], commandExecutions: [] };
+    },
+    async transfer() { throw new Error("unused"); }
+  };
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  const service = new CompanionService({
+    backend,
+    store,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] })
+  });
+  service.configureClient("owner", [root], 1);
+  const job = service.submitTask("owner", { cwd: root, prompt: "investigate", readOnly: true });
+  await eventually(async () => service.status("owner", job.jobId).status === "completed");
+
+  const written = service.exportResult("owner", job.jobId, path.join(root, "out", "report.md"));
+  assert.equal(readFileSync(written.path, "utf8"), "# Report\nfindings");
+  assert.equal(written.bytes, Buffer.byteLength("# Report\nfindings"));
+  assert.equal(taskRuns, 1, "export must not re-run the job");
+  // A path outside the client's allowed roots is rejected by the workspace policy.
+  assert.throws(() => service.exportResult("owner", job.jobId, "/etc/evil.md"), /outside|allowed root/i);
+});
+
+test("a job that dies mid-turn still surfaces its last full message as partialResult", async (t) => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-partial-svc-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const backend: CodexBackend = {
+    async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
+    async review() { throw new Error("unused"); },
+    async task(request) {
+      // Stream a full assistant message, then die before returning a result.
+      request.onProgress?.({ phase: "running", message: "assistant message captured", fullText: "THE COMPLETE REPORT BODY" });
+      throw new Error("codex crashed during finalize");
+    },
+    async transfer() { throw new Error("unused"); }
+  };
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  const service = new CompanionService({
+    backend,
+    store,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] })
+  });
+  const job = service.submitTask("owner", { cwd: root, prompt: "write the report" });
+  await eventually(async () => service.status("owner", job.jobId).status === "failed");
+  const failed = service.result("owner", job.jobId);
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.partialResult, "THE COMPLETE REPORT BODY");
 });
 
 test("a silent status long-poll still emits liveness heartbeats on the same request", async (t) => {

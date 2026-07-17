@@ -51,6 +51,7 @@ const jobRecordShape = {
   workerPid: z.number().optional(),
   input: z.unknown().optional(),
   result: z.unknown().optional(),
+  partialResult: z.string().optional(),
   errorCode: z.string().optional(),
   errorMessage: z.string().optional(),
   createdAt: z.string(),
@@ -137,7 +138,7 @@ function advertisedCapabilities(capabilities?: ClientCapability[]): string[] {
   const allowed = new Set(capabilities ?? ["review", "write", "transfer"]);
   return [
     ...(allowed.has("review") ? ["review", "adversarial_review", "stop_gate_acquire"] : []),
-    ...(allowed.has("write") ? ["task", "resume"] : []),
+    ...(allowed.has("write") ? ["task", "resume", "export_result"] : []),
     "status",
     "result",
     "artifact",
@@ -345,6 +346,22 @@ function registerJobTools(
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }
     },
     async ({ jobId }) => handled(() => service.cancel(clientId, jobId))
+  );
+
+  server.registerTool(
+    "export_result",
+    {
+      description:
+        "Save an owned Codex job's existing result text (or last captured partial) to an absolute " +
+        "path inside the workspace. Use this instead of re-running a job just to produce a file.",
+      inputSchema: { jobId: z.string().uuid(), path: z.string() },
+      outputSchema: { path: z.string(), bytes: z.number() },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
+    },
+    async ({ jobId, path: destination }) => handled(async () => {
+      requireCapability(capabilities, "write");
+      return service.exportResult(clientId, jobId, destination);
+    })
   );
 
   server.registerTool(

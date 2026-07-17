@@ -55,7 +55,7 @@ test("an MCP client can inspect host Codex readiness through setup", async (t) =
     backend: "app-server",
     allowedRoots: ["/workspace"],
     capabilities: [
-      "review", "adversarial_review", "stop_gate_acquire", "task", "resume", "status", "result", "artifact", "cancel", "recent_jobs", "transfer"
+      "review", "adversarial_review", "stop_gate_acquire", "task", "resume", "export_result", "status", "result", "artifact", "cancel", "recent_jobs", "transfer"
     ]
   });
 });

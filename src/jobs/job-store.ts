@@ -27,12 +27,17 @@ export type JobRecord = {
   workerPid?: number;
   input?: unknown;
   result?: unknown;
+  partialResult?: string;
   errorCode?: string;
   errorMessage?: string;
   createdAt: string;
   startedAt?: string;
   finishedAt?: string;
 };
+
+// Upper bound on the streamed partial-result text kept in SQLite so a crashed/killed job still
+// yields its last complete assistant message. Larger messages keep their tail (the final answer).
+const MAX_PARTIAL_RESULT_BYTES = 5 * 1024 * 1024;
 
 export type JobEvent = {
   jobId: string;
@@ -293,10 +298,11 @@ export class JobStore {
       }
       const now = new Date().toISOString();
       const startedAt = next === "running" ? now : current.startedAt ?? null;
-      const finishedAt = ["completed", "failed", "cancelled", "interrupted"].includes(next)
-        ? now
-        : null;
-      const resultExpiresAt = next === "completed" && update.result !== undefined
+      const terminal = ["completed", "failed", "cancelled", "interrupted"].includes(next);
+      const finishedAt = terminal ? now : null;
+      // Give every terminal job a result TTL so both its result and any streamed partial-result
+      // text are pruned together after the retention window.
+      const resultExpiresAt = terminal
         ? new Date(Date.now() + this.#resultTtlMs).toISOString()
         : null;
       this.#db
@@ -335,6 +341,14 @@ export class JobStore {
        turn_id = COALESCE(?, turn_id) WHERE job_id = ? AND status = 'running'`
     ).run(update.workerPid ?? null, update.threadId ?? null, update.turnId ?? null, jobId);
     return this.require(jobId);
+  }
+
+  setPartialResult(jobId: string, text: string): void {
+    const bytes = Buffer.byteLength(text);
+    const bounded = bytes <= MAX_PARTIAL_RESULT_BYTES
+      ? text
+      : Buffer.from(text).subarray(bytes - MAX_PARTIAL_RESULT_BYTES).toString("utf8");
+    this.#db.prepare("UPDATE jobs SET partial_result = ? WHERE job_id = ?").run(bounded, jobId);
   }
 
   appendEvent(jobId: string, phase: string, summary: string): JobEvent {
@@ -382,7 +396,7 @@ export class JobStore {
 
   pruneExpiredResults(now = new Date()): number {
     return this.#db.prepare(
-      "UPDATE jobs SET result_json = NULL WHERE result_expires_at IS NOT NULL AND result_expires_at <= ?"
+      "UPDATE jobs SET result_json = NULL, partial_result = NULL WHERE result_expires_at IS NOT NULL AND result_expires_at <= ?"
     ).run(now.toISOString()).changes;
   }
 
@@ -409,6 +423,7 @@ export class JobStore {
         input_json TEXT,
         result_json TEXT,
         result_expires_at TEXT,
+        partial_result TEXT,
         error_code TEXT,
         error_message TEXT,
         created_at TEXT NOT NULL,
@@ -457,7 +472,10 @@ export class JobStore {
     if (!clientColumns.some((column) => column.name === "max_active_jobs")) {
       this.#db.exec("ALTER TABLE clients ADD COLUMN max_active_jobs INTEGER NOT NULL DEFAULT 1");
     }
-    this.#db.pragma("user_version = 6");
+    if (!columns.some((column) => column.name === "partial_result")) {
+      this.#db.exec("ALTER TABLE jobs ADD COLUMN partial_result TEXT");
+    }
+    this.#db.pragma("user_version = 7");
   }
 }
 
@@ -474,6 +492,7 @@ type DbJob = {
   input_json: string | null;
   result_json: string | null;
   result_expires_at: string | null;
+  partial_result: string | null;
   error_code: string | null;
   error_message: string | null;
   created_at: string;
@@ -520,6 +539,7 @@ function mapJob(row: DbJob): JobRecord {
     ...(row.worker_pid === null ? {} : { workerPid: row.worker_pid }),
     ...(row.input_json ? { input: JSON.parse(row.input_json) } : {}),
     ...(row.result_json ? { result: JSON.parse(row.result_json) } : {}),
+    ...(row.partial_result ? { partialResult: row.partial_result } : {}),
     ...(row.error_code ? { errorCode: row.error_code } : {}),
     ...(row.error_message ? { errorMessage: row.error_message } : {}),
     createdAt: row.created_at,

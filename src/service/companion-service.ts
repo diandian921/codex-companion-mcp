@@ -13,9 +13,10 @@ import os from "node:os";
 import path from "node:path";
 import { unlink } from "node:fs/promises";
 import { rm } from "node:fs/promises";
-import { createReadStream } from "node:fs";
+import { createReadStream, mkdirSync, writeFileSync } from "node:fs";
 import type { ArtifactStore } from "../artifacts/artifact-store.js";
 import { resolveRepositoryRoot } from "../policy/repository-root.js";
+import { CompanionError } from "../errors.js";
 
 export type RecentJobSummary = {
   jobId: string;
@@ -54,12 +55,13 @@ export class CompanionService {
     this.#transcriptRoot = options.transcriptRoot ?? path.join(os.homedir(), ".claude", "projects");
     this.#artifactStore = options.artifactStore;
     const inlineExecutor: JobExecutor = async (job, _signal, progress) => {
-      const onProgress = (event: { phase: string; message: string; threadId?: string; turnId?: string }) =>
+      const onProgress = (event: { phase: string; message: string; threadId?: string; turnId?: string; fullText?: string }) =>
         progress({
           phase: event.phase,
           summary: event.message,
           ...(event.threadId ? { threadId: event.threadId } : {}),
-          ...(event.turnId ? { turnId: event.turnId } : {})
+          ...(event.turnId ? { turnId: event.turnId } : {}),
+          ...(event.fullText ? { fullText: event.fullText } : {})
         });
       if (job.tool === "review") {
         const result = await options.backend.review({
@@ -212,15 +214,24 @@ export class CompanionService {
       throw new Error("The source thread is still running and cannot be resumed concurrently.");
     }
     const sourceInput = (source.input ?? {}) as { readOnly?: boolean; cwd?: string };
-    const readOnly =
+    const sourceReadOnly =
       source.tool === "review" ||
       source.tool === "adversarial_review" ||
       source.tool === "transfer" ||
-      sourceInput.readOnly;
+      sourceInput.readOnly === true;
+    // Resume never escalates a read-only thread. Fail fast on an explicit write request instead
+    // of silently downgrading it — the old behavior wasted a full run before the caller noticed.
+    if (sourceReadOnly && input.readOnly === false) {
+      throw new CompanionError(
+        "FORBIDDEN",
+        "Resume cannot escalate a read-only thread to write. Start a new task with readOnly:false to produce writes, " +
+          "or use export_result to save an existing result to the workspace."
+      );
+    }
     return this.#submitCodexTask(ownerClientId, "resume", {
       cwd: sourceInput.cwd ?? source.repoRoot,
       prompt: input.prompt,
-      readOnly: Boolean(readOnly || input.readOnly),
+      readOnly: sourceReadOnly || input.readOnly === true,
       resumeThreadId: source.threadId
     });
   }
@@ -244,6 +255,21 @@ export class CompanionService {
 
   status(ownerClientId: string, jobId: string): JobRecord {
     return this.#owned(ownerClientId, jobId);
+  }
+
+  // Save an existing owned Job's result text (or last partial) into the workspace, so a report
+  // that already exists in durable state never needs a rerun just to land on disk. Owner-scoped
+  // and constrained to the client's allowed roots by the same workspace policy as every task.
+  exportResult(ownerClientId: string, jobId: string, destinationPath: string): { path: string; bytes: number } {
+    const job = this.#owned(ownerClientId, jobId);
+    const text = extractResultText(job);
+    if (text === undefined) {
+      throw new CompanionError("JOB_NOT_TERMINAL", "This job has no result or partial text to export yet.");
+    }
+    const target = this.#resolveClientPath(ownerClientId, destinationPath);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, text, { mode: 0o644 });
+    return { path: target, bytes: Buffer.byteLength(text) };
   }
 
   // Recovery-only discovery for clients that lost the jobId (e.g. a disconnect before the
@@ -423,4 +449,16 @@ export class CompanionService {
 
 function isTerminal(job: JobRecord): boolean {
   return ["completed", "failed", "cancelled", "interrupted"].includes(job.status);
+}
+
+function extractResultText(job: JobRecord): string | undefined {
+  const result = job.result as Record<string, unknown> | undefined;
+  const primary =
+    typeof result?.reviewText === "string" ? result.reviewText
+      : typeof result?.finalMessage === "string" ? result.finalMessage
+        : undefined;
+  if (primary) return primary;
+  if (job.partialResult) return job.partialResult;
+  if (result !== undefined) return JSON.stringify(result, null, 2);
+  return undefined;
 }

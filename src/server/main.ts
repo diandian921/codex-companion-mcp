@@ -70,6 +70,7 @@ export function startDaemon(env: NodeJS.ProcessEnv = process.env) {
     },
     executor: createWorkerExecutor({
       workerEntry: path.join(projectRoot, "dist", "jobs", "worker-main.js"),
+      ...(env.CODEX_COMPANION_CANCEL_GRACE_MS ? { killGraceMs: Number(env.CODEX_COMPANION_CANCEL_GRACE_MS) } : {}),
       backend: {
         projectRoot,
         probeCwd: hostRoot,

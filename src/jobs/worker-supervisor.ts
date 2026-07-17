@@ -13,7 +13,7 @@ export type WorkerBackendConfig = {
 };
 
 type WorkerMessage =
-  | { type: "progress"; phase: string; summary: string; threadId?: string; turnId?: string }
+  | { type: "progress"; phase: string; summary: string; threadId?: string; turnId?: string; fullText?: string }
   | { type: "result"; execution: JobExecutionResult }
   | { type: "error"; code?: string; message: string };
 
@@ -70,7 +70,8 @@ export function createWorkerExecutor(options: {
             phase: raw.phase,
             summary: raw.summary,
             ...(raw.threadId ? { threadId: raw.threadId } : {}),
-            ...(raw.turnId ? { turnId: raw.turnId } : {})
+            ...(raw.turnId ? { turnId: raw.turnId } : {}),
+            ...(raw.fullText ? { fullText: raw.fullText } : {})
           });
         }
         if (raw.type === "result") finish(() => resolve(raw.execution));

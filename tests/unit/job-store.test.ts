@@ -35,6 +35,32 @@ test("job store persists legal transitions, events, and results", (t) => {
   assert.throws(() => artifacts.read(job.jobId, 0, 10), /ENOENT/);
 });
 
+test("partial result is persisted, mapped, bounded to its tail, and pruned with the result", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-partial-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = new JobStore(path.join(root, "jobs.sqlite3"), { resultTtlMs: 1 });
+  t.after(() => store.close());
+  const job = store.create({ ownerClientId: "a", tool: "task", repoRoot: "/repo" });
+  store.transition(job.jobId, "running");
+  store.setPartialResult(job.jobId, "the last complete assistant message");
+  assert.equal(store.get(job.jobId)?.partialResult, "the last complete assistant message");
+
+  // Oversized text keeps its tail (where the final answer ends up).
+  const huge = `HEAD${"x".repeat(6 * 1024 * 1024)}TAIL`;
+  store.setPartialResult(job.jobId, huge);
+  const stored = store.get(job.jobId)?.partialResult ?? "";
+  assert.ok(Buffer.byteLength(stored) <= 5 * 1024 * 1024);
+  assert.ok(stored.endsWith("TAIL"));
+  assert.ok(!stored.startsWith("HEAD"));
+
+  // A killed job surfaces its partial even though it never produced a result.
+  store.transition(job.jobId, "interrupted", { errorCode: "DAEMON_RESTARTED", errorMessage: "restarted" });
+  assert.ok((store.get(job.jobId)?.partialResult ?? "").endsWith("TAIL"));
+  // Partial text is pruned together with the result once the TTL passes.
+  assert.equal(store.pruneExpiredResults(new Date(Date.now() + 60_000)), 1);
+  assert.equal(store.get(job.jobId)?.partialResult, undefined);
+});
+
 test("startup reconciliation marks running jobs interrupted and preserves queued jobs", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-reconcile-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

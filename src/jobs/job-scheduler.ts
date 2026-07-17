@@ -14,6 +14,7 @@ export type JobProgress = {
   threadId?: string;
   turnId?: string;
   workerPid?: number;
+  fullText?: string;
 };
 
 export type JobExecutor = (
@@ -162,6 +163,7 @@ export class JobScheduler {
         if (event.threadId || event.turnId || event.workerPid) {
           this.#store.updateRuntime(jobId, event);
         }
+        if (event.fullText) this.#store.setPartialResult(jobId, event.fullText);
         this.#store.appendEvent(jobId, event.phase, event.summary);
       });
       if (controller.signal.aborted) {

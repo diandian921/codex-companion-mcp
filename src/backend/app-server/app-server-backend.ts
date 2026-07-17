@@ -64,6 +64,7 @@ type VendorProgressEvent = {
   phase?: string | null;
   threadId?: string;
   turnId?: string;
+  logBody?: string | null;
 };
 
 type VendorReviewResult = {
@@ -290,6 +291,7 @@ function normalizeProgress(event: string | VendorProgressEvent): BackendProgress
     message: event.message,
     phase: event.phase ?? "running",
     ...(event.threadId ? { threadId: event.threadId } : {}),
-    ...(event.turnId ? { turnId: event.turnId } : {})
+    ...(event.turnId ? { turnId: event.turnId } : {}),
+    ...(event.logBody ? { fullText: event.logBody } : {})
   };
 }

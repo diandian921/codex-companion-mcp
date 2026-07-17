@@ -259,6 +259,27 @@ test("worker IPC preserves a coded backend failure in durable Job state", async 
   assert.equal(store.get(job.jobId)?.errorCode, "CODEX_UNAVAILABLE");
 });
 
+test("worker IPC delivers a multi-megabyte result intact instead of dropping it on disconnect", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-worker-large-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  // The worker executor strips env to a whitelist, so the fixture uses its 20 MB default.
+  const bytes = 20_000_000;
+  const scheduler = new JobScheduler(store, createWorkerExecutor({
+    workerEntry: path.join(process.cwd(), "tests/fixtures/large-result-worker.mjs"),
+    backend: {
+      projectRoot: process.cwd(), probeCwd: root, hostCodexHome: root,
+      runtimeCodexHome: path.join(root, "runtime"), runtimeHome: path.join(root, "home")
+    }
+  }));
+  const job = store.create({ ownerClientId: "a", tool: "task", repoRoot: root });
+  scheduler.enqueue(job.jobId);
+  await eventually(() => store.get(job.jobId)?.status === "completed");
+  const result = store.get(job.jobId)?.result as { finalMessage?: string } | undefined;
+  assert.equal(result?.finalMessage?.length, bytes);
+});
+
 test("scheduler reports backend execution failures so readiness can be invalidated", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-readiness-invalidate-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

@@ -11,6 +11,9 @@ export type BackendProgress = {
   phase: string;
   threadId?: string;
   turnId?: string;
+  // Full text of a completed assistant message (vendor logBody), persisted as the job's
+  // partial result so a crash/kill during finalize still yields the last complete message.
+  fullText?: string;
 };
 
 export type ReviewTarget =

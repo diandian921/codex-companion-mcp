@@ -11,11 +11,15 @@ type RunMessage = { type: "run"; job: JobRecord; backend: WorkerBackendConfig };
 
 const controller = new AbortController();
 let disconnectKillTimer: NodeJS.Timeout | undefined;
+// True once we begin our own teardown, so our deliberate process.disconnect() is not mistaken
+// for the daemon dying and does not arm the process-group SIGKILL below.
+let finishing = false;
 
 process.on("message", (raw: RunMessage | { type: "cancel" }) => {
   if (raw.type === "cancel") controller.abort(new Error("Worker cancelled by parent."));
 });
 process.once("disconnect", () => {
+  if (finishing) return;
   controller.abort(new Error("Daemon IPC disconnected."));
   disconnectKillTimer = setTimeout(() => {
     try {
@@ -30,17 +34,36 @@ process.once("message", (raw: RunMessage | { type: "cancel" }) => {
   if (raw.type === "run") void run(raw);
 });
 
+type OutgoingMessage =
+  | { type: "result"; execution: unknown }
+  | { type: "error"; code?: string; message: string };
+
+// Send the final (potentially multi-megabyte) message and resolve only after the IPC channel
+// has flushed it. Disconnecting before the flush completes silently drops large messages, which
+// is exactly how long Codex results were being lost.
+function sendFinal(message: OutgoingMessage): Promise<void> {
+  return new Promise((resolve) => {
+    if (!process.send || !process.connected) return resolve();
+    process.send(message, (error: Error | null) => {
+      if (error) console.error(`worker failed to send final message: ${error.message}`);
+      resolve();
+    });
+  });
+}
+
 async function run(message: RunMessage): Promise<void> {
+  let outgoing: OutgoingMessage;
   try {
     if (message.type !== "run") throw new Error("Invalid worker message.");
     const backend = new AppServerBackend(message.backend);
-    const progress = (event: { phase: string; message: string; threadId?: string; turnId?: string }) =>
+    const progress = (event: { phase: string; message: string; threadId?: string; turnId?: string; fullText?: string }) =>
       process.send?.({
         type: "progress",
         phase: event.phase,
         summary: event.message,
         ...(event.threadId ? { threadId: event.threadId } : {}),
-        ...(event.turnId ? { turnId: event.turnId } : {})
+        ...(event.turnId ? { turnId: event.turnId } : {}),
+        ...(event.fullText ? { fullText: event.fullText } : {})
       });
     if (message.job.tool === "review") {
       const before = workspaceFingerprint(message.job.repoRoot);
@@ -50,7 +73,7 @@ async function run(message: RunMessage): Promise<void> {
         signal: controller.signal
       });
       const after = workspaceFingerprint(message.job.repoRoot);
-      process.send?.({
+      outgoing = {
         type: "result",
         execution: {
           result: {
@@ -62,22 +85,22 @@ async function run(message: RunMessage): Promise<void> {
           threadId: result.threadId,
           ...(result.turnId ? { turnId: result.turnId } : {})
         }
-      });
+      };
     } else if (["task", "resume", "adversarial_review"].includes(message.job.tool)) {
       const result = await backend.task({
         ...(message.job.input as BackendTaskRequest),
         onProgress: progress,
         signal: controller.signal
       });
-      process.send?.({
+      outgoing = {
         type: "result",
         execution: { result, threadId: result.threadId, ...(result.turnId ? { turnId: result.turnId } : {}) }
-      });
+      };
     } else if (message.job.tool === "transfer") {
       const input = message.job.input as BackendTransferRequest;
       try {
         const result = await backend.transfer({ ...input, onProgress: progress });
-        process.send?.({ type: "result", execution: { result, threadId: result.threadId } });
+        outgoing = { type: "result", execution: { result, threadId: result.threadId } };
       } finally {
         if (input.cleanupSource) await unlink(input.sourcePath).catch(() => undefined);
         if (input.cleanupRoot) await rm(input.cleanupRoot, { recursive: true, force: true });
@@ -87,9 +110,10 @@ async function run(message: RunMessage): Promise<void> {
     }
   } catch (error) {
     const classified = classifyError(error);
-    process.send?.({ type: "error", code: classified.code, message: classified.message });
-  } finally {
-    if (disconnectKillTimer) clearTimeout(disconnectKillTimer);
-    if (process.connected) process.disconnect();
+    outgoing = { type: "error", code: classified.code, message: classified.message };
   }
+  finishing = true;
+  if (disconnectKillTimer) clearTimeout(disconnectKillTimer);
+  await sendFinal(outgoing);
+  if (process.connected) process.disconnect();
 }
