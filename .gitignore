@@ -5,9 +5,9 @@ dist/
 coverage/
 .env
 .codex-companion/
-state/
-uploads/
-artifacts/
+/state/
+/uploads/
+/artifacts/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
