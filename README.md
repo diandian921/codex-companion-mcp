@@ -94,21 +94,7 @@ Job 默认快速返回 `jobId`。随后**调用一次** `status(jobId)` 即可�
 
 **结果不会因为收尾崩溃而丢失**：worker 用带回调的 IPC 发送最终结果，确认 flush 后才断开（大结果不再被静默丢弃）；同时把最后一条完整 assistant 消息持续写入 Job 的有界 `partialResult` 列，因此即使 Job 在 finalize 阶段被杀，`status`/`result` 仍能交出最后一段完整文本。
 
-### 不想阻塞会话：定时检查（`/codex-mcp:watch` + 定时器）
-
-如果不想让一次 `status` 阻塞占用会话,可以启动后立即交还控制,让**定时器**按节奏来查——机器推进、会话在两次检查之间空闲、不用紧密轮询。`task`/`review`/`status` 的返回里带了一个 `typicalDurationMs` 提示(**这台机器上同类 Job 的历史中位耗时**),用来挑首次检查的时机。
-
-- **本机 Claude Code**:用内置 `/loop`(一次性起头,之后自动):
-  ```
-  /codex-mcp:task <请求>              # 拿到 jobId(返回里含 typicalDurationMs)
-  /loop <间隔> /codex-mcp:watch <jobId>   # 例如 /loop 3m ...;终态时 watch 会呈现结果并示意停循环
-  ```
-  或用 OS `cron`/`launchd` 定时跑 `node dist/cli/main.js` 之外的检查脚本。
-- **Web / 远程 Claude Code**:用 Routine / 定时触发(`send_later`、`create_trigger`)排一个 T+N 分钟的自唤醒,到点做一次 `watch`,没完再排下一个——可全自动,连起头都能让模型做。
-
-`/codex-mcp:watch <jobId>` 只做**一次非阻塞** `status(waitMs:0)`:终态就取 `result` 呈现完整结果并提示可停循环,否则只报一行(状态、已运行多久、`typicalDurationMs`)。建议首次按 `typicalDurationMs` 附近检查,之后 Job 仍在跑就逐步拉长间隔(自适应退避),既抓得住快任务又不过度轮询慢任务。
-
-> 注:定时器必须来自客户端/harness 那一侧(Routine、`/loop`、cron);codex-companion 网关只是 MCP server,无法主动往会话注入新 turn。真正"既不阻塞、又自动接续"需要客户端支持 MCP 原生 Tasks(见 `scripts/probe-mcp-tasks.mjs` 探针);未支持时,以上定时检查是最接近的替代。
+> 说明：默认路径是"零人工"的——你说一句,模型自己 `task` → `status` 阻塞等 → 汇报,中间无需你介入,代价是等待期间会话被占。想在等待期间同时腾出会话,需要客户端支持 MCP 原生 Tasks(见 `scripts/probe-mcp-tasks.mjs` 探针);当前 Claude Code 尚不支持,这个客户端上"零人工"与"会话不占"无法同时满足。
 
 **readOnly 与 resume 语义**：Review 固定只读；Task 通过 `readOnly` 控制（默认可写 `workspace-write`）。`resume` **不提权**——续接一个只读 thread 时若显式传 `readOnly:false`，会立即以 `FORBIDDEN` 快速失败并提示改用新 Task 或 `export_result`，不会静默降级白跑一轮。要写产物请开新 Task 显式 `readOnly:false`，或用 `export_result` 保存已有结果。
 

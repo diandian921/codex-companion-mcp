@@ -61,29 +61,6 @@ test("partial result is persisted, mapped, bounded to its tail, and pruned with 
   assert.equal(store.get(job.jobId)?.partialResult, undefined);
 });
 
-test("typicalDurationMs returns the median completed duration per tool, or undefined without samples", (t) => {
-  const root = mkdtempSync(path.join(tmpdir(), "companion-typical-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  let now = 1_000_000;
-  const store = new JobStore(path.join(root, "jobs.sqlite3"), { now: () => now });
-  t.after(() => store.close());
-  assert.equal(store.typicalDurationMs("task"), undefined);
-
-  // Three completed task jobs with durations 2s, 4s, 10s -> median 4s.
-  for (const durationMs of [2_000, 4_000, 10_000]) {
-    const job = store.create({ ownerClientId: "a", tool: "task", repoRoot: "/repo" });
-    store.transition(job.jobId, "running");
-    now += durationMs; // finishedAt - startedAt == durationMs
-    store.transition(job.jobId, "completed", { result: { ok: true } });
-  }
-  assert.equal(store.typicalDurationMs("task"), 4_000);
-  // A different tool with no completed samples is still undefined; a failed job is excluded.
-  const failed = store.create({ ownerClientId: "a", tool: "review", repoRoot: "/repo" });
-  store.transition(failed.jobId, "running");
-  store.transition(failed.jobId, "failed", { errorCode: "X", errorMessage: "x" });
-  assert.equal(store.typicalDurationMs("review"), undefined);
-});
-
 test("startup reconciliation marks running jobs interrupted and preserves queued jobs", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-reconcile-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

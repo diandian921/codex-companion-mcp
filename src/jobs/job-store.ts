@@ -33,8 +33,6 @@ export type JobRecord = {
   createdAt: string;
   startedAt?: string;
   finishedAt?: string;
-  // Computed, non-persisted hint: median duration of past completed jobs of this tool.
-  typicalDurationMs?: number;
 };
 
 // Upper bound on the streamed partial-result text kept in SQLite so a crashed/killed job still
@@ -203,28 +201,6 @@ export class JobStore {
     return (
       this.#db.prepare("SELECT * FROM jobs WHERE status = 'running' ORDER BY created_at, rowid").all() as DbJob[]
     ).map(mapJob);
-  }
-
-  // Median wall-clock duration of recent completed jobs of this tool, used as a data-driven hint
-  // for how long a new job of the same kind is likely to take (so callers can pace their checks
-  // from real history instead of guessing from the prompt). Returns undefined with no samples.
-  typicalDurationMs(tool: JobTool, sampleLimit = 50): number | undefined {
-    const rows = this.#db
-      .prepare(
-        `SELECT started_at, finished_at FROM jobs
-         WHERE tool = ? AND status = 'completed' AND started_at IS NOT NULL AND finished_at IS NOT NULL
-         ORDER BY finished_at DESC LIMIT ?`
-      )
-      .all(tool, Math.max(1, Math.min(sampleLimit, 500))) as Array<{ started_at: string; finished_at: string }>;
-    const durations = rows
-      .map((row) => Date.parse(row.finished_at) - Date.parse(row.started_at))
-      .filter((value) => Number.isFinite(value) && value >= 0)
-      .sort((a, b) => a - b);
-    if (durations.length === 0) return undefined;
-    const mid = Math.floor(durations.length / 2);
-    return durations.length % 2 === 1
-      ? durations[mid]
-      : Math.round(((durations[mid - 1] ?? 0) + (durations[mid] ?? 0)) / 2);
   }
 
   listByOwner(ownerClientId: string): JobRecord[] {

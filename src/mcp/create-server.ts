@@ -61,8 +61,7 @@ const jobRecordShape = {
   errorMessage: z.string().optional(),
   createdAt: z.string(),
   startedAt: z.string().optional(),
-  finishedAt: z.string().optional(),
-  typicalDurationMs: z.number().optional()
+  finishedAt: z.string().optional()
 };
 const jobRecordObject = z.object(jobRecordShape);
 const jobEventObject = z.object({
@@ -190,8 +189,7 @@ function registerJobTools(
       description:
         "Start a native, read-only Codex review; returns a durable jobId immediately. To deliver " +
         "the result yourself with no further user action, call `status` once with this jobId — it " +
-        "blocks and streams progress until the review finishes — then report it. Do not poll " +
-        "repeatedly. The response's typicalDurationMs is a pacing hint (median for past reviews).",
+        "blocks and streams progress until the review finishes — then report it. Do not poll repeatedly.",
       inputSchema: {
         cwd: z.string(),
         target: z.discriminatedUnion("type", [
@@ -291,8 +289,7 @@ function registerJobTools(
         "Start a Codex implementation/investigation job (writes limited to the configured workspace); " +
         "returns a durable jobId immediately. To finish the work with no further user action, then " +
         "call `status` once with this jobId — it blocks and streams progress until the job completes " +
-        "— and report the result. Do not poll repeatedly. The response's typicalDurationMs is a " +
-        "pacing hint (median for past jobs of this kind).",
+        "— and report the result. Do not poll repeatedly.",
       inputSchema: {
         cwd: z.string(),
         prompt: z.string().min(1),
