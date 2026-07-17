@@ -716,6 +716,39 @@ test("a silent status long-poll still emits liveness heartbeats on the same requ
   assert.ok(messages.some((message) => /waiting: running/.test(message)), `expected a heartbeat, got ${JSON.stringify(messages)}`);
 });
 
+test("submitting a job returns a typicalDurationMs hint once history exists", async (t) => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-hint-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const backend: CodexBackend = {
+    async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
+    async review() { throw new Error("unused"); },
+    async task() { return { status: 0, threadId: "66666666-6666-4666-8666-666666666666", finalMessage: "ok", stderr: "", touchedFiles: [], commandExecutions: [] }; },
+    async transfer() { throw new Error("unused"); }
+  };
+  let now = 5_000_000;
+  const store = new JobStore(path.join(root, "jobs.sqlite3"), { now: () => now });
+  t.after(() => store.close());
+  const service = new CompanionService({
+    backend,
+    store,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] })
+  });
+  // No history yet -> no hint.
+  const first = service.submitTask("owner", { cwd: root, prompt: "one", readOnly: true });
+  assert.equal(first.typicalDurationMs, undefined);
+  await eventually(async () => service.status("owner", first.jobId).status === "completed");
+
+  // Force a known 3s duration on the completed job by advancing the injected clock across the run.
+  const seeded = store.create({ ownerClientId: "owner", tool: "task", repoRoot: root });
+  store.transition(seeded.jobId, "running");
+  now += 3_000;
+  store.transition(seeded.jobId, "completed", { result: { ok: true } });
+
+  const next = service.submitTask("owner", { cwd: root, prompt: "two", readOnly: true });
+  assert.equal(typeof next.typicalDurationMs, "number");
+  assert.ok((next.typicalDurationMs ?? 0) >= 0);
+});
+
 test("recent_jobs recovers owned job ids without leaking prompts or crossing owners", async (t) => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-recent-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));

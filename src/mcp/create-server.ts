@@ -61,7 +61,8 @@ const jobRecordShape = {
   errorMessage: z.string().optional(),
   createdAt: z.string(),
   startedAt: z.string().optional(),
-  finishedAt: z.string().optional()
+  finishedAt: z.string().optional(),
+  typicalDurationMs: z.number().optional()
 };
 const jobRecordObject = z.object(jobRecordShape);
 const jobEventObject = z.object({

@@ -148,7 +148,7 @@ export class CompanionService {
       }
     });
     this.#scheduler.enqueue(job.jobId);
-    return job;
+    return this.#withDurationHint(job);
   }
 
   submitTask(
@@ -250,7 +250,7 @@ export class CompanionService {
       input: { cwd, target: input.target, ...(input.model ? { model: input.model } : {}) }
     });
     this.#scheduler.enqueue(job.jobId);
-    return job;
+    return this.#withDurationHint(job);
   }
 
   status(ownerClientId: string, jobId: string): JobRecord {
@@ -315,7 +315,7 @@ export class CompanionService {
       const events = this.#store.events(jobId, afterSeq);
       if (events.length > 0 || isTerminal(job) || Date.now() >= deadline) {
         return {
-          job,
+          job: isTerminal(job) ? job : this.#withDurationHint(job),
           events,
           nextSeq: events.at(-1)?.seq ?? afterSeq
         };
@@ -396,6 +396,12 @@ export class CompanionService {
     }
   }
 
+  // Attach the data-driven duration hint so callers can pace their checks from real history.
+  #withDurationHint(job: JobRecord): JobRecord {
+    const typical = this.#store.typicalDurationMs(job.tool);
+    return typical === undefined ? job : { ...job, typicalDurationMs: typical };
+  }
+
   #resolveClientPath(clientId: string, requested: string): string {
     const roots = this.#clientRoots.get(clientId);
     const candidate = this.#policy.resolve(requested);
@@ -443,7 +449,7 @@ export class CompanionService {
       }
     });
     this.#scheduler.enqueue(job.jobId);
-    return job;
+    return this.#withDurationHint(job);
   }
 }
 
