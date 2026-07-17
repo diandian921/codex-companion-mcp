@@ -59,12 +59,13 @@ test("review returns quickly and status/result survive the original MCP call", a
   await server.connect(serverTransport);
   await client.connect(clientTransport);
 
-  const reviewSchema = JSON.stringify(
-    (await client.listTools()).tools.find((tool) => tool.name === "review")?.inputSchema
-  );
+  const listed = (await client.listTools()).tools;
+  const reviewSchema = JSON.stringify(listed.find((tool) => tool.name === "review")?.inputSchema);
   for (const target of ["uncommittedChanges", "baseBranch", "commit", "custom"]) {
     assert.match(reviewSchema, new RegExp(target));
   }
+  // The task tool description steers the autonomous flow: after a jobId, call status once to await.
+  assert.match(listed.find((tool) => tool.name === "task")?.description ?? "", /status/i);
 
   const submitted = await client.callTool({
     name: "review",

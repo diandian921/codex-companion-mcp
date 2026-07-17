@@ -187,7 +187,11 @@ function registerJobTools(
   server.registerTool(
     "review",
     {
-      description: "Start a native, read-only Codex review and return a durable job id immediately.",
+      description:
+        "Start a native, read-only Codex review; returns a durable jobId immediately. To deliver " +
+        "the result yourself with no further user action, call `status` once with this jobId — it " +
+        "blocks and streams progress until the review finishes — then report it. Do not poll " +
+        "repeatedly. The response's typicalDurationMs is a pacing hint (median for past reviews).",
       inputSchema: {
         cwd: z.string(),
         target: z.discriminatedUnion("type", [
@@ -283,7 +287,12 @@ function registerJobTools(
   server.registerTool(
     "task",
     {
-      description: "Start a Codex implementation/investigation job. Writes are limited to the configured workspace.",
+      description:
+        "Start a Codex implementation/investigation job (writes limited to the configured workspace); " +
+        "returns a durable jobId immediately. To finish the work with no further user action, then " +
+        "call `status` once with this jobId — it blocks and streams progress until the job completes " +
+        "— and report the result. Do not poll repeatedly. The response's typicalDurationMs is a " +
+        "pacing hint (median for past jobs of this kind).",
       inputSchema: {
         cwd: z.string(),
         prompt: z.string().min(1),
@@ -305,7 +314,10 @@ function registerJobTools(
   server.registerTool(
     "adversarial_review",
     {
-      description: "Start a strict read-only adversarial Codex review with optional focus.",
+      description:
+        "Start a strict read-only adversarial Codex review with optional focus; returns a durable " +
+        "jobId immediately. To deliver the findings with no further user action, call `status` once " +
+        "with this jobId — it blocks and streams progress until it finishes — then report them.",
       inputSchema: { cwd: z.string(), focus: z.string().optional(), model: z.string().optional() },
       outputSchema: jobRecordShape,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false }
