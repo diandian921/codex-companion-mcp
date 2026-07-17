@@ -1,0 +1,94 @@
+import os from "node:os";
+import path from "node:path";
+
+import * as z from "zod/v4";
+
+export type DaemonConfig = {
+  projectRoot: string;
+  stateRoot: string;
+  hostRoot: string;
+  publicRoots: string[];
+  hostCodexHome: string;
+  host: "127.0.0.1";
+  port: number;
+  resultTtlMs: number;
+  cancelGraceMs: number;
+  statusMaxWaitMs: number;
+  retentionIntervalMs: number;
+  supportedCodexVersion: string;
+  versionMode: "strict" | "warn";
+};
+
+const portSchema = z.number().finite().int().min(0).max(65_535);
+const ttlDaysSchema = z.number().finite().gt(0).max(3_650);
+const cancelGraceSchema = z.number().finite().int().min(0).max(60_000);
+const statusWaitSchema = z.number().finite().int().min(1).max(600_000);
+const retentionIntervalSchema = z.number().finite().int().min(1_000).max(7 * 24 * 60 * 60 * 1_000);
+
+export function parseDaemonConfig(env: NodeJS.ProcessEnv = process.env): DaemonConfig {
+  const home = path.resolve(env.HOME ?? os.homedir());
+  const projectRoot = path.resolve(env.CODEX_COMPANION_PROJECT_ROOT ?? process.cwd());
+  const stateRoot = path.resolve(env.CODEX_COMPANION_STATE_ROOT ?? path.join(home, ".codex-companion"));
+  const hostRoot = path.resolve(env.CODEX_COMPANION_WORKSPACE ?? path.join(home, "workspace"));
+  const publicRoots = (env.CODEX_COMPANION_PUBLIC_ROOTS ?? `/workspace,${hostRoot}`)
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+  if (publicRoots.length === 0) throw new Error("CODEX_COMPANION_PUBLIC_ROOTS must contain at least one root.");
+  if (publicRoots.some((root) => !path.isAbsolute(root))) {
+    throw new Error("CODEX_COMPANION_PUBLIC_ROOTS must contain only absolute paths.");
+  }
+  const host = env.CODEX_COMPANION_HOST ?? "127.0.0.1";
+  if (host !== "127.0.0.1") {
+    throw new Error("CODEX_COMPANION_HOST must be 127.0.0.1.");
+  }
+  const resultTtlDays = numericEnv(env, "CODEX_COMPANION_RESULT_TTL_DAYS", 7, ttlDaysSchema);
+  const versionMode = env.CODEX_COMPANION_CODEX_VERSION_MODE ?? "strict";
+  if (versionMode !== "strict" && versionMode !== "warn") {
+    throw new Error('CODEX_COMPANION_CODEX_VERSION_MODE must be "strict" or "warn".');
+  }
+  const supportedCodexVersions = (env.CODEX_COMPANION_SUPPORTED_CODEX_VERSION ?? "0.144.1")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+  if (supportedCodexVersions.length === 0) {
+    throw new Error("CODEX_COMPANION_SUPPORTED_CODEX_VERSION must contain at least one version.");
+  }
+  return {
+    projectRoot,
+    stateRoot,
+    hostRoot,
+    publicRoots,
+    hostCodexHome: path.resolve(env.CODEX_HOME ?? path.join(home, ".codex")),
+    host,
+    port: numericEnv(env, "CODEX_COMPANION_PORT", 47_831, portSchema),
+    resultTtlMs: resultTtlDays * 24 * 60 * 60 * 1_000,
+    cancelGraceMs: numericEnv(env, "CODEX_COMPANION_CANCEL_GRACE_MS", 3_000, cancelGraceSchema),
+    statusMaxWaitMs: numericEnv(env, "CODEX_COMPANION_STATUS_MAX_WAIT_MS", 120_000, statusWaitSchema),
+    retentionIntervalMs: numericEnv(
+      env,
+      "CODEX_COMPANION_RETENTION_INTERVAL_MS",
+      60 * 60 * 1_000,
+      retentionIntervalSchema
+    ),
+    supportedCodexVersion: [...new Set(supportedCodexVersions)].join(","),
+    versionMode
+  };
+}
+
+function numericEnv(
+  env: NodeJS.ProcessEnv,
+  key: string,
+  fallback: number,
+  schema: z.ZodType<number>
+): number {
+  const raw = env[key];
+  if (raw !== undefined && raw.trim() === "") throw new Error(`${key} must be a number.`);
+  const parsed = raw === undefined ? fallback : Number(raw);
+  const result = schema.safeParse(parsed);
+  if (!result.success) {
+    const detail = result.error.issues.map((issue) => issue.message).join("; ");
+    throw new Error(`${key} is invalid: ${detail}`);
+  }
+  return result.data;
+}

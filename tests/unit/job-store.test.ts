@@ -64,16 +64,35 @@ test("partial result is persisted, mapped, bounded to its tail, and pruned with 
 test("startup reconciliation marks running jobs interrupted and preserves queued jobs", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-reconcile-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  let now = 1_000;
+  const store = new JobStore(path.join(root, "jobs.sqlite3"), {
+    now: () => now,
+    resultTtlMs: 10
+  });
   t.after(() => store.close());
-  const running = store.create({ ownerClientId: "a", tool: "task", repoRoot: "/one" });
+  const running = store.create({
+    ownerClientId: "a",
+    tool: "task",
+    repoRoot: "/one",
+    input: { cwd: "/one", prompt: "sensitive interrupted prompt" }
+  });
   const queued = store.create({ ownerClientId: "a", tool: "review", repoRoot: "/two" });
   store.transition(running.jobId, "running", { workerPid: 999999 });
+  store.setPartialResult(running.jobId, "sensitive interrupted partial");
+  store.appendEvent(running.jobId, "working", "sensitive event details");
 
   assert.equal(store.reconcileInterrupted(), 1);
   assert.equal(store.get(running.jobId)?.status, "interrupted");
   assert.equal(store.get(queued.jobId)?.status, "queued");
   assert.deepEqual(store.listQueued().map((job) => job.jobId), [queued.jobId]);
+
+  now = 1_011;
+  assert.deepEqual(store.expiredResultJobIds(), [running.jobId]);
+  assert.equal(store.pruneExpiredResults(), 1);
+  const redacted = store.get(running.jobId);
+  assert.equal(redacted?.input, undefined);
+  assert.equal(redacted?.partialResult, undefined);
+  assert.deepEqual(store.events(running.jobId), []);
 });
 
 test("client records persist allowed roots and per-client concurrency", (t) => {

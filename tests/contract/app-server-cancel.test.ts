@@ -61,6 +61,43 @@ test("aborting a vendored turn sends App Server turn/interrupt", async (t) => {
   assert.equal(state.lastInterrupt?.turnId, result.turnId);
 });
 
+test("an aborted transfer never starts or waits for a vendored session import", async (t) => {
+  const repo = mkdtempSync(path.join(tmpdir(), "companion-appserver-transfer-cancel-"));
+  const bin = mkdtempSync(path.join(tmpdir(), "companion-fake-codex-transfer-cancel-"));
+  const hostCodexHome = path.join(repo, "host-codex");
+  const runtimeCodexHome = path.join(repo, "runtime-codex");
+  const runtimeHome = path.join(repo, "runtime-home");
+  t.after(() => {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(bin, { recursive: true, force: true });
+  });
+  mkdirSync(hostCodexHome);
+  writeFileSync(path.join(hostCodexHome, "auth.json"), "{}\n");
+  execFileSync("git", ["init", "-q"], { cwd: repo });
+  const transcript = path.join(repo, "session.jsonl");
+  writeFileSync(transcript, '{"type":"user","sessionId":"cancelled-transfer","message":{"content":"hello"}}\n');
+  const fixture = await import(pathToFileURL(path.join(
+    process.cwd(), "vendor/openai-codex-plugin-cc/tests/fake-codex-fixture.mjs"
+  )).href) as { installFakeCodex(dir: string, behavior: string): void; buildEnv(dir: string): NodeJS.ProcessEnv };
+  fixture.installFakeCodex(bin, "review-ok");
+  usePath(t, bin);
+  const backend = new AppServerBackend({
+    projectRoot: process.cwd(),
+    probeCwd: repo,
+    env: fixture.buildEnv(bin),
+    hostCodexHome,
+    runtimeCodexHome,
+    runtimeHome
+  });
+  const controller = new AbortController();
+  controller.abort(new Error("transfer cancelled before import"));
+
+  await assert.rejects(
+    () => backend.transfer({ cwd: repo, sourcePath: transcript, signal: controller.signal }),
+    /transfer cancelled before import/
+  );
+});
+
 test("a non-zero App Server turn becomes a coded backend failure", async (t) => {
   const repo = mkdtempSync(path.join(tmpdir(), "companion-appserver-failure-"));
   const bin = mkdtempSync(path.join(tmpdir(), "companion-fake-codex-failure-"));

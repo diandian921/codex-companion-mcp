@@ -3,6 +3,7 @@ import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import { mkdir, open, rename, rm, unlink } from "node:fs/promises";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { CompanionError } from "../errors.js";
 
 export type UploadRecord = {
   uploadId: string;
@@ -53,19 +54,19 @@ export class UploadStore {
       for await (const raw of source) {
         const chunk = typeof raw === "string" ? Buffer.from(raw) : Buffer.from(raw);
         size += chunk.byteLength;
-        if (size > this.#maxBytes) throw new Error("Transcript upload is too large.");
+        if (size > this.#maxBytes) throw transferError("Transcript upload is too large.");
         await handle.write(chunk);
         pending += decoder.write(chunk);
         const lines = pending.split("\n");
         pending = lines.pop() ?? "";
         for (const line of lines) sessionId = mergeSessionId(sessionId, validateLine(line, this.#maxLineBytes));
-        if (Buffer.byteLength(pending) > this.#maxLineBytes) throw new Error("JSONL line is too large.");
+        if (Buffer.byteLength(pending) > this.#maxLineBytes) throw transferError("JSONL line is too large.");
       }
       pending += decoder.end();
       if (pending.trim()) sessionId = mergeSessionId(sessionId, validateLine(pending, this.#maxLineBytes));
-      if (size === 0) throw new Error("Transcript upload is empty.");
+      if (size === 0) throw transferError("Transcript upload is empty.");
       if (!sessionId || !/^[A-Za-z0-9-]{1,128}$/.test(sessionId)) {
-        throw new Error("Transcript has no valid Claude sessionId.");
+        throw transferError("Transcript has no valid Claude sessionId.");
       }
       await handle.close();
       const cleanupRoot = path.join(this.#root, uploadId);
@@ -91,12 +92,14 @@ export class UploadStore {
 
   take(ownerClientId: string, uploadId: string): UploadRecord {
     const record = this.#records.get(uploadId);
-    if (!record) throw new Error(`Unknown upload: ${uploadId}`);
-    if (record.ownerClientId !== ownerClientId) throw new Error("Upload does not belong to this client.");
+    if (!record) throw transferError(`Unknown upload: ${uploadId}`);
+    if (record.ownerClientId !== ownerClientId) {
+      throw new CompanionError("FORBIDDEN", "Upload does not belong to this client.");
+    }
     if (record.expiresAt <= this.#now()) {
       this.#records.delete(uploadId);
       void rm(record.cleanupRoot, { recursive: true, force: true }).catch(() => undefined);
-      throw new Error("Upload has expired.");
+      throw transferError("Upload has expired.");
     }
     this.#records.delete(uploadId);
     return record;
@@ -128,18 +131,22 @@ export class UploadStore {
 
 function validateLine(line: string, maxLineBytes: number): string | undefined {
   if (!line.trim()) return undefined;
-  if (Buffer.byteLength(line) > maxLineBytes) throw new Error("JSONL line is too large.");
+  if (Buffer.byteLength(line) > maxLineBytes) throw transferError("JSONL line is too large.");
   try {
     const value = JSON.parse(line) as Record<string, unknown>;
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("not an object");
     return typeof value.sessionId === "string" ? value.sessionId : undefined;
   } catch {
-    throw new Error("Invalid JSONL transcript.");
+    throw transferError("Invalid JSONL transcript.");
   }
 }
 
 function mergeSessionId(current: string | undefined, next: string | undefined): string | undefined {
   if (!next) return current;
-  if (current && current !== next) throw new Error("Transcript contains conflicting sessionId values.");
+  if (current && current !== next) throw transferError("Transcript contains conflicting sessionId values.");
   return next;
+}
+
+function transferError(message: string): CompanionError {
+  return new CompanionError("TRANSFER_INVALID", message);
 }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtempSync } from "node:fs";
@@ -29,6 +29,37 @@ test("plugin connector reads a token file and never prints the token", () => {
   );
   assert.match(content, /CODEX_COMPANION_TOKEN_FILE/);
   assert.doesNotMatch(content, /console\.(?:log|error)\([^\n]*token/);
+});
+
+test("the package and Claude plugin use one canonical connector implementation", () => {
+  const pkg = JSON.parse(readFileSync(path.join(process.cwd(), "package.json"), "utf8")) as {
+    scripts: Record<string, string>;
+  };
+  assert.equal(pkg.scripts.connector, "node claude-plugin/scripts/connector.mjs");
+  assert.equal(existsSync(path.join(process.cwd(), "src", "connector", "main.ts")), false);
+});
+
+test("plugin connector rejects invalid timeout and SSE limit configuration at startup", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-connector-config-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const tokenFile = path.join(root, "token");
+  writeFileSync(tokenFile, "not-a-real-token\n", { mode: 0o600 });
+  for (const [key, value] of [
+    ["CODEX_COMPANION_CONNECT_TIMEOUT_MS", "abc"],
+    ["CODEX_COMPANION_INACTIVITY_TIMEOUT_MS", "0"],
+    ["CODEX_COMPANION_TOTAL_TIMEOUT_MS", "Infinity"],
+    ["CODEX_COMPANION_MAX_SSE_EVENT_BYTES", "-1"],
+    ["CODEX_COMPANION_URL", "https://example.com/mcp"]
+  ] as const) {
+    const result = spawnSync(process.execPath, [path.join(process.cwd(), "claude-plugin", "scripts", "connector.mjs")], {
+      input: "",
+      encoding: "utf8",
+      timeout: 2_000,
+      env: { ...process.env, CODEX_COMPANION_TOKEN_FILE: tokenFile, [key]: value }
+    });
+    assert.notEqual(result.status, 0, `${key}=${value} must fail`);
+    assert.match(result.stderr, new RegExp(key));
+  }
 });
 
 test("plugin connector returns a correlated JSON-RPC error when the daemon is unreachable", (t) => {

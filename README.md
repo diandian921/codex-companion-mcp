@@ -10,6 +10,8 @@ Codex 登录凭据始终留在宿主机。容器只保存独立的 MCP client to
 - 宿主客户端访问 `http://127.0.0.1:47831/mcp`。
 - OrbStack 容器访问 `http://host.docker.internal:47831/mcp`。
 - MCP 请求通过 Bearer token 鉴权；client 元数据、Job、事件和结果存入 SQLite WAL。
+- MCP 公开 Job DTO 只包含生命周期元数据；prompt、宿主路径、worker PID、持久化输入和结果正文不会随 `review/task/status/cancel` 响应回传。终态正文只通过 `result` 获取。
+- Job 输入、结果、partial、错误详情、事件和 artifact 共用结果 TTL（默认 7 天）；daemon 启动后立即并按小时持续清理，不依赖重启。
 - readiness 使用 singleflight 与分级 TTL（ready 60 秒、失败 5 秒）；`setup` 强制刷新，Job 后端不可用时立即失效缓存，因此宿主重新登录后不必重启 daemon。
 - 每个活动 Job 使用独立 Worker 和独立 `codex app-server`，不会复用有 busy 限制的官方 broker。
 - runtime 使用独立 `CODEX_HOME`，只链接宿主 `auth.json`；宿主 Codex 插件、配置和下游 MCP 不会被容器间接继承。
@@ -92,7 +94,9 @@ MCP 工具面还提供两个工具：
 
 Job 默认快速返回 `jobId`。随后**调用一次** `status(jobId)` 即可等待完成：带 `progressToken` 时，`status` 会**阻塞到 Job 终态或等待窗口耗尽**（默认 120 秒，可用 `CODEX_COMPANION_STATUS_MAX_WAIT_MS` 覆盖），其间把 JobEvent 和静默心跳作为 MCP progress notification 流式推送，**不再一见到事件就返回**——因此一次调用通常覆盖整个 Job，避免模型反复轮询。仅当窗口耗尽而 Job 仍在运行时才会带非终态返回，此时再调一次即可；传 `waitMs:0` 可做一次非阻塞快照。心跳只续期 Client 的 inactivity timeout，不突破等待窗口上限。daemon 重启时，排队 Job 继续调度；正在运行的 Job 标为 `interrupted`，不会自动重跑写操作。
 
-**结果不会因为收尾崩溃而丢失**：worker 用带回调的 IPC 发送最终结果，确认 flush 后才断开（大结果不再被静默丢弃）；同时把最后一条完整 assistant 消息持续写入 Job 的有界 `partialResult` 列，因此即使 Job 在 finalize 阶段被杀，`status`/`result` 仍能交出最后一段完整文本。
+**结果不会因为收尾崩溃而丢失**：worker 用带回调的 IPC 发送最终结果，确认 flush 后才断开（大结果不再被静默丢弃）；同时把最后一条完整 assistant 消息持续写入 Job 的有界 `partialResult` 列，因此即使 Job 在 finalize 阶段被杀，`result` 仍能交出最后一段完整文本。`status` 只通过 `resultAvailable` 告知结果是否可取，不再把正文混进生命周期响应。
+
+超过响应阈值的结果会物化为 owner-bound artifact，返回 `size` 与 `sha256`；客户端按块读取。artifact 使用私有临时文件、`fsync` 和原子 rename 写入，首次读取校验长度与 SHA-256；丢失或损坏时，只要 SQLite 中的原始结果尚未过期，daemon 会自动重建。
 
 > 说明：默认路径是"零人工"的——你说一句,模型自己 `task` → `status` 阻塞等 → 汇报,中间无需你介入,代价是等待期间会话被占。想在等待期间同时腾出会话,需要客户端支持 MCP 原生 Tasks(见 `scripts/probe-mcp-tasks.mjs` 探针);当前 Claude Code 尚不支持,这个客户端上"零人工"与"会话不占"无法同时满足。
 
@@ -100,7 +104,7 @@ Job 默认快速返回 `jobId`。随后**调用一次** `status(jobId)` 即可�
 
 同一 repo 和同一 Codex thread 都有互斥锁；全局最多两个活动 Worker、每 client 默认一个。取消/关停的 SIGTERM→SIGKILL 宽限期可用 `CODEX_COMPANION_CANCEL_GRACE_MS`（默认 3 秒）覆盖。
 
-connector（`claude-plugin/scripts/connector.mjs`）增量转发 SSE，逐条 `data` 事件立即写回 stdio，不缓存完整历史；三种超时相互独立、可用环境变量覆盖：连接/首字节 `CODEX_COMPANION_CONNECT_TIMEOUT_MS`（默认 5 秒）、请求 inactivity `CODEX_COMPANION_INACTIVITY_TIMEOUT_MS`（默认 60 秒，被每个 SSE 分片或心跳续期）、工具总执行 `CODEX_COMPANION_TOTAL_TIMEOUT_MS`（默认 30 分钟，心跳不能突破）。Client 侧的 MCP timeout 需显式设为大于典型 Codex 任务耗时。
+connector（`claude-plugin/scripts/connector.mjs`）增量转发 SSE，逐条 `data` 事件立即写回 stdio，不缓存完整历史；三种超时相互独立、可用环境变量覆盖：连接/首字节 `CODEX_COMPANION_CONNECT_TIMEOUT_MS`（默认 5 秒）、请求 inactivity `CODEX_COMPANION_INACTIVITY_TIMEOUT_MS`（默认 60 秒，被每个 SSE 分片或心跳续期）、工具总执行 `CODEX_COMPANION_TOTAL_TIMEOUT_MS`（默认 30 分钟，心跳不能突破）。为避免 Bearer token 被错误配置发送到外部地址，`CODEX_COMPANION_URL` 只接受 `127.0.0.1`、`localhost` 或 `host.docker.internal` 的 HTTP `/mcp` 地址。Client 侧的 MCP timeout 需显式设为大于典型 Codex 任务耗时。
 
 ## Stop review gate
 
@@ -140,7 +144,7 @@ node dist/cli/main.js token rotate <client-id> [token-file] --roots=/workspace,/
 node dist/cli/main.js token revoke <client-id>
 ```
 
-token 数据库只保存 SHA-256 哈希。daemon 每次请求都实时查库鉴权，因此 rotate/revoke 在下一次请求即生效，无需 restart。
+token 数据库只保存 SHA-256 哈希。daemon 每次请求都实时查库鉴权，因此 rotate/revoke 在下一次请求即生效，无需 restart。rotate 使用 active/pending 两阶段提交：无论进程中断发生在数据库更新前还是 token 文件原子替换后，磁盘上的 token 都仍可认证；再次 install 会修复缺失、被撤销、错配或待确认的 token 记录，而不会无故轮换一个有效 token。
 `host_transfer_path` 只授予宿主可信 client；容器 `cc` 只保留 `transfer`，必须先走 owner-bound uploadId，不能让 daemon 代读宿主 `~/.claude/projects`。
 
 日志位于 `~/.codex-companion/logs/`；普通日志不记录 token、完整 prompt、源码、transcript 或 reasoning。

@@ -4,6 +4,7 @@ export type ClientCapability = "review" | "write" | "transfer" | "host_transfer_
 export type ClientTokenRecord = {
   clientId: string;
   tokenHash: string;
+  pendingTokenHash?: string;
   enabled: boolean;
   capabilities?: ClientCapability[];
   allowedRoots?: string[];
@@ -27,8 +28,12 @@ export class TokenAuthenticator {
     if (!match?.[1]) return undefined;
     const candidate = Buffer.from(hashToken(match[1]), "hex");
     for (const record of this.#source()) {
-      const expected = Buffer.from(record.tokenHash, "hex");
-      if (record.enabled && expected.length === candidate.length && timingSafeEqual(expected, candidate)) {
+      const authenticated = [record.tokenHash, record.pendingTokenHash].some((hash) => {
+        if (!hash) return false;
+        const expected = Buffer.from(hash, "hex");
+        return expected.length === candidate.length && timingSafeEqual(expected, candidate);
+      });
+      if (record.enabled && authenticated) {
         return record;
       }
     }

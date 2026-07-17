@@ -14,7 +14,7 @@ import path from "node:path";
 import { unlink } from "node:fs/promises";
 import { rm } from "node:fs/promises";
 import { createReadStream, mkdirSync, writeFileSync } from "node:fs";
-import type { ArtifactStore } from "../artifacts/artifact-store.js";
+import { ArtifactIntegrityError, type ArtifactStore } from "../artifacts/artifact-store.js";
 import { resolveRepositoryRoot } from "../policy/repository-root.js";
 import { CompanionError } from "../errors.js";
 
@@ -37,6 +37,7 @@ export class CompanionService {
   readonly #transcriptRoot: string;
   readonly #artifactStore: ArtifactStore | undefined;
   readonly #clientRoots = new Map<string, string[]>();
+  readonly #backgroundTasks = new Set<Promise<void>>();
   #started = false;
 
   constructor(options: {
@@ -54,7 +55,7 @@ export class CompanionService {
     this.#uploadStore = options.uploadStore;
     this.#transcriptRoot = options.transcriptRoot ?? path.join(os.homedir(), ".claude", "projects");
     this.#artifactStore = options.artifactStore;
-    const inlineExecutor: JobExecutor = async (job, _signal, progress) => {
+    const inlineExecutor: JobExecutor = async (job, signal, progress) => {
       const onProgress = (event: { phase: string; message: string; threadId?: string; turnId?: string; fullText?: string }) =>
         progress({
           phase: event.phase,
@@ -66,14 +67,16 @@ export class CompanionService {
       if (job.tool === "review") {
         const result = await options.backend.review({
           ...(job.input as BackendReviewRequest),
-          onProgress
+          onProgress,
+          signal
         });
         return { result, threadId: result.threadId, ...(result.turnId ? { turnId: result.turnId } : {}) };
       }
       if (["task", "resume", "adversarial_review"].includes(job.tool)) {
         const result = await options.backend.task({
           ...(job.input as BackendTaskRequest),
-          onProgress
+          onProgress,
+          signal
         });
         return { result, threadId: result.threadId, ...(result.turnId ? { turnId: result.turnId } : {}) };
       }
@@ -85,7 +88,7 @@ export class CompanionService {
           cleanupRoot?: string;
         };
         try {
-          const result = await options.backend.transfer({ ...input, onProgress });
+          const result = await options.backend.transfer({ ...input, onProgress, signal });
           return { result, threadId: result.threadId };
         } finally {
           if (input.cleanupSource) await unlink(input.sourcePath).catch(() => undefined);
@@ -124,11 +127,11 @@ export class CompanionService {
     input: { cwd: string; sourcePath?: string; uploadId?: string }
   ): Promise<JobRecord> {
     if (Boolean(input.sourcePath) === Boolean(input.uploadId)) {
-      throw new Error("Provide exactly one of sourcePath or uploadId.");
+      throw new CompanionError("TRANSFER_INVALID", "Provide exactly one of sourcePath or uploadId.");
     }
     const cwd = this.#resolveClientPath(ownerClientId, input.cwd);
     const repoRoot = resolveRepositoryRoot(cwd);
-    if (!this.#uploadStore) throw new Error("Transcript upload is not configured.");
+    if (!this.#uploadStore) throw new CompanionError("TRANSFER_INVALID", "Transcript upload is not configured.");
     const upload = input.uploadId
       ? this.#uploadStore.take(ownerClientId, input.uploadId)
       : await this.#uploadStore.ingest(
@@ -209,9 +212,17 @@ export class CompanionService {
       : input.threadId
         ? this.#store.findAccessibleByThread(ownerClientId, input.threadId)
         : undefined;
-    if (!source?.threadId) throw new Error("A completed owned job with a thread id is required.");
+    if (!source?.threadId) {
+      throw new CompanionError("JOB_NOT_TERMINAL", "A completed owned job with a thread id is required.");
+    }
     if (source.status === "queued" || source.status === "running") {
-      throw new Error("The source thread is still running and cannot be resumed concurrently.");
+      throw new CompanionError("JOB_NOT_TERMINAL", "The source thread is still running and cannot be resumed concurrently.");
+    }
+    if (source.input === undefined) {
+      throw new CompanionError(
+        "JOB_NOT_TERMINAL",
+        "The source Job metadata has expired; start a new task instead of resuming it."
+      );
     }
     const sourceInput = (source.input ?? {}) as { readOnly?: boolean; cwd?: string };
     const sourceReadOnly =
@@ -327,16 +338,27 @@ export class CompanionService {
   result(ownerClientId: string, jobId: string): JobRecord {
     const job = this.#owned(ownerClientId, jobId);
     if (!["completed", "failed", "cancelled", "interrupted"].includes(job.status)) {
-      throw new Error(`Job is not terminal: ${job.status}`);
+      throw new CompanionError("JOB_NOT_TERMINAL", `Job is not terminal: ${job.status}`);
     }
     if (job.status === "completed" && job.result === undefined) {
-      throw new Error("Job result has expired.");
+      throw new CompanionError("JOB_NOT_TERMINAL", "Job result has expired.");
     }
-    const serialized = job.result === undefined ? "" : JSON.stringify(job.result);
-    if (!this.#artifactStore || Buffer.byteLength(serialized) <= 512 * 1024) return job;
+    // A completed result supersedes the streamed recovery copy. Returning both can inflate one
+    // MCP event by several MiB even when the final result itself has already been artifactized.
+    const serialized = serializeArtifactPayload(job);
+    const { result: _result, partialResult: _partialResult, ...metadata } = job;
+    if (!this.#artifactStore || Buffer.byteLength(serialized) <= 512 * 1024) {
+      return {
+        ...metadata,
+        ...(job.result === undefined ? {} : { result: job.result }),
+        ...(job.result === undefined && job.partialResult !== undefined
+          ? { partialResult: job.partialResult }
+          : {})
+      };
+    }
     const artifact = this.#artifactStore.put(job.jobId, serialized);
     return {
-      ...job,
+      ...metadata,
       result: {
         artifact,
         preview: serialized.slice(0, 4_000),
@@ -352,11 +374,14 @@ export class CompanionService {
       // Fast path: read the file written once by result(); do not re-serialize per chunk.
       return this.#artifactStore.read(artifactId, offset, limit);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      // Not materialized yet (e.g. artifact() called before result()). Write it exactly
-      // once from the still-durable result, or report expiry cleanly if it is gone.
-      if (job.result === undefined) throw new Error("Job result has expired.");
-      this.#artifactStore.put(job.jobId, JSON.stringify(job.result));
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !(error instanceof ArtifactIntegrityError)) {
+        throw error;
+      }
+      // Missing or corrupt artifacts are rebuilt from the still-durable result. The database is
+      // the source of truth; the artifact directory is a bounded, verifiable materialization.
+      const serialized = serializeArtifactPayload(job);
+      if (!serialized) throw new CompanionError("JOB_NOT_TERMINAL", "Job result has expired.");
+      this.#artifactStore.put(job.jobId, serialized);
       return this.#artifactStore.read(artifactId, offset, limit);
     }
   }
@@ -366,13 +391,14 @@ export class CompanionService {
     const state = this.#scheduler.cancel(jobId);
     if (original.tool === "transfer") {
       if (state === "cancelled") await this.#cleanupTransfer(original);
-      else if (state === "cancelling") void this.#cleanupTransferWhenTerminal(jobId);
+      else if (state === "cancelling") this.#trackBackground(this.#cleanupTransferWhenTerminal(jobId));
     }
     return { state, job: this.#store.require(jobId) };
   }
 
-  shutdown(): Promise<void> {
-    return this.#scheduler.shutdown();
+  async shutdown(timeoutMs?: number): Promise<void> {
+    await this.#scheduler.shutdown(timeoutMs);
+    await Promise.allSettled([...this.#backgroundTasks]);
   }
 
   async #cleanupTransferWhenTerminal(jobId: string): Promise<void> {
@@ -396,12 +422,20 @@ export class CompanionService {
     }
   }
 
+  #trackBackground(task: Promise<void>): void {
+    this.#backgroundTasks.add(task);
+    void task.then(
+      () => this.#backgroundTasks.delete(task),
+      () => this.#backgroundTasks.delete(task)
+    );
+  }
+
   #resolveClientPath(clientId: string, requested: string): string {
     const roots = this.#clientRoots.get(clientId);
     const candidate = this.#policy.resolve(requested);
     if (roots) {
       if (!roots.some((root) => candidate === root || candidate.startsWith(`${root}${path.sep}`))) {
-        throw new Error("Requested path is outside this client's allowed roots.");
+        throw new CompanionError("PATH_OUTSIDE_ROOT", "Requested path is outside this client's allowed roots.");
       }
     }
     return candidate;
@@ -409,14 +443,16 @@ export class CompanionService {
 
   #owned(ownerClientId: string, jobId: string): JobRecord {
     const job = this.#store.require(jobId);
-    if (job.ownerClientId !== ownerClientId) throw new Error("Job does not belong to this client.");
+    if (job.ownerClientId !== ownerClientId) {
+      throw new CompanionError("FORBIDDEN", "Job does not belong to this client.");
+    }
     return job;
   }
 
   #accessible(ownerClientId: string, jobId: string): JobRecord {
     const job = this.#store.require(jobId);
     if (job.ownerClientId !== ownerClientId && !job.shared) {
-      throw new Error("Job does not belong to this client and is not shared.");
+      throw new CompanionError("FORBIDDEN", "Job does not belong to this client and is not shared.");
     }
     return job;
   }
@@ -461,4 +497,11 @@ function extractResultText(job: JobRecord): string | undefined {
   if (job.partialResult) return job.partialResult;
   if (result !== undefined) return JSON.stringify(result, null, 2);
   return undefined;
+}
+
+function serializeArtifactPayload(job: JobRecord): string {
+  const payload = job.result === undefined
+    ? job.partialResult === undefined ? undefined : { partialResult: job.partialResult }
+    : job.result;
+  return payload === undefined ? "" : JSON.stringify(payload);
 }

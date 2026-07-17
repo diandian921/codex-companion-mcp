@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { Readable } from "node:stream";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -69,8 +69,16 @@ test("review returns quickly and status/result survive the original MCP call", a
 
   const submitted = await client.callTool({
     name: "review",
-    arguments: { cwd: "/workspace", target: { type: "uncommittedChanges" } }
+    arguments: {
+      cwd: "/workspace",
+      target: { type: "custom", instructions: "confidential review instructions" }
+    }
   });
+  const submittedJson = JSON.stringify(submitted.structuredContent);
+  assert.doesNotMatch(submittedJson, /confidential review instructions/);
+  for (const internalField of ["ownerClientId", "repoRoot", "workerPid", "input", "result", "partialResult"]) {
+    assert.equal(Object.hasOwn(submitted.structuredContent as object, internalField), false);
+  }
   const jobId = String((submitted.structuredContent as { jobId: string }).jobId);
   const progressMessages: string[] = [];
   const running = await client.callTool(
@@ -235,12 +243,70 @@ test("large terminal results become owner-bound bounded artifacts", (t) => {
     artifactStore: new ArtifactStore(path.join(root, "artifacts"))
   });
   const result = service.result("owner", job.jobId);
-  const artifactId = String((result.result as { artifact: { artifactId: string } }).artifact.artifactId);
+  const descriptor = (result.result as {
+    artifact: { artifactId: string; size: number; sha256?: string };
+  }).artifact;
+  const artifactId = String(descriptor.artifactId);
+  assert.match(descriptor.sha256 ?? "", /^[a-f0-9]{64}$/);
   const chunk = service.artifact("owner", artifactId, 0, 1_024);
   assert.equal(chunk.offset, 0);
   assert.equal(chunk.nextOffset, 1_024);
   assert.equal(Buffer.from(chunk.data, "base64").byteLength, 1_024);
   assert.throws(() => service.artifact("other", artifactId), /does not belong/);
+
+  // A file that exists but is truncated/corrupt must not be treated as a valid artifact.
+  writeFileSync(path.join(root, "artifacts", `${artifactId}.json`), "truncated", { mode: 0o600 });
+  const repaired = service.artifact("owner", artifactId, 0, 64);
+  assert.match(Buffer.from(repaired.data, "base64").toString("utf8"), /^\{"finalMessage"/);
+});
+
+test("MCP result stays bounded and never re-embeds a large partial result", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-bounded-result-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  const job = store.create({
+    ownerClientId: "owner",
+    tool: "task",
+    repoRoot: root,
+    input: { cwd: root, prompt: "secret prompt that must not be returned" }
+  });
+  store.transition(job.jobId, "running");
+  store.setPartialResult(job.jobId, "p".repeat(5 * 1024 * 1024));
+  store.transition(job.jobId, "completed", { result: { finalMessage: "x".repeat(600_000) } });
+  const backend: CodexBackend = {
+    async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
+    async review() { throw new Error("unused"); },
+    async task() { throw new Error("unused"); },
+    async transfer() { throw new Error("unused"); }
+  };
+  const service = new CompanionService({
+    backend,
+    store,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] }),
+    artifactStore: new ArtifactStore(path.join(root, "artifacts"))
+  });
+  const server = createCompanionMcpServer({
+    backend,
+    publicRoots: ["/workspace"],
+    service,
+    clientId: "owner"
+  });
+  const client = new Client({ name: "bounded-result-client", version: "1.0.0" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await client.close(); await server.close(); });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+
+  const response = await client.callTool({ name: "result", arguments: { jobId: job.jobId } });
+  const structured = response.structuredContent as {
+    result: { artifact: { artifactId: string } };
+    partialResult?: string;
+  };
+  assert.equal(structured.result.artifact.artifactId, job.jobId);
+  assert.equal(structured.partialResult, undefined);
+  assert.doesNotMatch(JSON.stringify(response), /secret prompt that must not be returned/);
+  assert.ok(Buffer.byteLength(JSON.stringify(response)) < 64 * 1024, "MCP result must remain well below one SSE event");
 });
 
 test("a queued Job revalidates its repo and rejects a symlink swap before execution", async (t) => {
@@ -544,7 +610,7 @@ test("cancelling a queued transfer removes its consumed upload", async (t) => {
       return { result: null };
     }
   });
-  t.after(() => void service.shutdown());
+  t.after(async () => service.shutdown());
   const blocker = service.submitTask("owner", { cwd: "/workspace", prompt: "block" });
   await eventually(async () => service.status("owner", blocker.jobId).status === "running");
   const upload = await uploadStore.ingest(
@@ -557,6 +623,53 @@ test("cancelling a queued transfer removes its consumed upload", async (t) => {
   await service.cancel("owner", transfer.jobId);
   assert.equal(existsSync(upload.cleanupRoot), false);
   await service.cancel("owner", blocker.jobId);
+});
+
+test("cancelling a running transfer aborts the backend and removes its upload", async (t) => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-running-transfer-cancel-")));
+  let receivedSignal: AbortSignal | undefined;
+  const backend: CodexBackend = {
+    async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
+    async review() { throw new Error("unused"); },
+    async task() { throw new Error("unused"); },
+    async transfer(request) {
+      receivedSignal = request.signal;
+      await new Promise<void>((resolve, reject) => {
+        const fallback = setTimeout(resolve, 250);
+        if (request.signal?.aborted) return reject(request.signal.reason);
+        request.signal?.addEventListener("abort", () => {
+          clearTimeout(fallback);
+          reject(request.signal?.reason);
+        }, { once: true });
+      });
+      return { threadId: "unexpected-timeout", stderr: "" };
+    }
+  };
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  const uploadStore = new UploadStore({ root: path.join(root, "uploads") });
+  const service = new CompanionService({
+    backend,
+    store,
+    uploadStore,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] })
+  });
+  t.after(async () => {
+    await service.shutdown();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const upload = await uploadStore.ingest(
+    "owner",
+    Readable.from([`${JSON.stringify({ sessionId: "running-transfer" })}\n`])
+  );
+  const transfer = await service.submitTransfer("owner", { cwd: "/workspace", uploadId: upload.uploadId });
+  await eventually(async () => service.status("owner", transfer.jobId).status === "running");
+  assert.ok(receivedSignal, "the transfer backend must receive the scheduler AbortSignal");
+
+  await service.cancel("owner", transfer.jobId);
+  await eventually(async () => service.status("owner", transfer.jobId).status === "cancelled");
+  assert.equal(receivedSignal.aborted, true);
+  assert.equal(existsSync(upload.cleanupRoot), false);
 });
 
 test("export_result writes an existing job result into the workspace without a rerun", async (t) => {
@@ -752,6 +865,50 @@ test("recent_jobs recovers owned job ids without leaking prompts or crossing own
   // State filter excludes non-matching jobs; owner scoping hides the intruder's job.
   assert.equal(service.recentJobs("owner", { states: ["running"] }).jobs.length, 0);
   assert.equal(service.recentJobs("intruder").jobs.some((job) => job.jobId === mine.jobId), false);
+});
+
+test("status pages chatty job events instead of building an unbounded response", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-status-events-"));
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  const job = store.create({ ownerClientId: "owner", tool: "task", repoRoot: root });
+  for (let index = 0; index < 500; index += 1) {
+    store.appendEvent(job.jobId, "working", `event ${index}`);
+  }
+  const backend: CodexBackend = {
+    async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
+    async review() { throw new Error("unused"); },
+    async task() { throw new Error("unused"); },
+    async transfer() { throw new Error("unused"); }
+  };
+  const service = new CompanionService({
+    backend,
+    store,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] })
+  });
+  const server = createCompanionMcpServer({ backend, publicRoots: ["/workspace"], service, clientId: "owner" });
+  const client = new Client({ name: "status-event-client", version: "1.0.0" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  t.after(async () => {
+    await client.close();
+    await server.close();
+    await service.shutdown();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+
+  const first = await client.callTool({ name: "status", arguments: { jobId: job.jobId, waitMs: 0 } });
+  const firstPage = first.structuredContent as { events: Array<{ seq: number }>; nextSeq: number };
+  assert.equal(firstPage.events.length, 200);
+  assert.equal(firstPage.nextSeq, 200);
+  const second = await client.callTool({
+    name: "status",
+    arguments: { jobId: job.jobId, waitMs: 0, afterSeq: firstPage.nextSeq }
+  });
+  const secondPage = second.structuredContent as { events: Array<{ seq: number }>; nextSeq: number };
+  assert.equal(secondPage.events.length, 200);
+  assert.equal(secondPage.nextSeq, 400);
 });
 
 async function eventually(predicate: () => Promise<boolean>): Promise<void> {

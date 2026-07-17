@@ -719,7 +719,21 @@ function externalAgentSessionMigration(sourcePath, cwd) {
   };
 }
 
-async function requestExternalAgentSessionImport(client, params) {
+function abortReason(signal) {
+  return signal?.reason instanceof Error ? signal.reason : new Error("Codex operation was cancelled.");
+}
+
+async function awaitWithAbort(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) throw abortReason(signal);
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(abortReason(signal));
+    signal.addEventListener("abort", abort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
+async function requestExternalAgentSessionImport(client, params, signal) {
   const previousHandler = client.notificationHandler;
   let timeout = null;
   let resolveCompleted;
@@ -741,11 +755,11 @@ async function requestExternalAgentSessionImport(client, params) {
     rejectCompleted(new Error("Timed out waiting for Codex to finish importing the Claude session."));
   }, EXTERNAL_AGENT_IMPORT_TIMEOUT_MS);
 
-  const beforeThreads = await listRecentThreadsForImport(client);
+  const beforeThreads = await awaitWithAbort(listRecentThreadsForImport(client), signal);
   try {
-    await client.request("externalAgentConfig/import", params);
-    await completed;
-    const afterThreads = await listRecentThreadsForImport(client);
+    await awaitWithAbort(client.request("externalAgentConfig/import", params), signal);
+    await awaitWithAbort(completed, signal);
+    const afterThreads = await awaitWithAbort(listRecentThreadsForImport(client), signal);
     const changed = afterThreads.filter((thread) => {
       const before = beforeThreads.find((candidate) => candidate.id === thread.id);
       return !before || before.updatedAt !== thread.updatedAt;
@@ -1098,6 +1112,7 @@ export async function runAppServerReview(cwd, options = {}) {
 }
 
 export async function importExternalAgentSession(cwd, options = {}) {
+  if (options.signal?.aborted) throw abortReason(options.signal);
   const availability = getCodexAvailability(cwd);
   if (!availability.available) {
     throw new Error("Codex CLI is not installed or is missing required runtime support. Install it with `npm install -g @openai/codex`, then rerun `/codex:setup`.");
@@ -1111,7 +1126,8 @@ export async function importExternalAgentSession(cwd, options = {}) {
     try {
       var importedThreadId = await requestExternalAgentSessionImport(
         client,
-        externalAgentSessionMigration(options.sourcePath, cwd)
+        externalAgentSessionMigration(options.sourcePath, cwd),
+        options.signal
       );
     } catch (error) {
       if (error?.rpcCode === -32601) {

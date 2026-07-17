@@ -99,7 +99,7 @@ async function run(message: RunMessage): Promise<void> {
     } else if (message.job.tool === "transfer") {
       const input = message.job.input as BackendTransferRequest;
       try {
-        const result = await backend.transfer({ ...input, onProgress: progress });
+        const result = await backend.transfer({ ...input, onProgress: progress, signal: controller.signal });
         outgoing = { type: "result", execution: { result, threadId: result.threadId } };
       } finally {
         if (input.cleanupSource) await unlink(input.sourcePath).catch(() => undefined);

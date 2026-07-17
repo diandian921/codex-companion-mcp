@@ -275,7 +275,10 @@ test("worker IPC delivers a multi-megabyte result intact instead of dropping it 
   }));
   const job = store.create({ ownerClientId: "a", tool: "task", repoRoot: root });
   scheduler.enqueue(job.jobId);
-  await eventually(() => store.get(job.jobId)?.status === "completed");
+  // Serializing 20 MB through IPC and SQLite can exceed the short scheduler-unit timeout when
+  // the Node test runner executes CPU/disk-heavy suites in parallel. Wait for the durable terminal
+  // state before allowing test teardown to close the database.
+  await eventually(() => store.get(job.jobId)?.status === "completed", 15_000);
   const result = store.get(job.jobId)?.result as { finalMessage?: string } | undefined;
   assert.equal(result?.finalMessage?.length, bytes);
 });
@@ -298,8 +301,8 @@ test("scheduler reports backend execution failures so readiness can be invalidat
   assert.equal(store.get(job.jobId)?.errorCode, "CODEX_UNAUTHENTICATED");
 });
 
-async function eventually(predicate: () => boolean): Promise<void> {
-  const deadline = Date.now() + 2_000;
+async function eventually(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
   while (!predicate()) {
     if (Date.now() > deadline) throw new Error("condition not reached");
     await new Promise((resolve) => setTimeout(resolve, 5));

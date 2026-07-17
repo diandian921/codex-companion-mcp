@@ -5,14 +5,13 @@ import path from "node:path";
 
 import { renderLaunchAgent } from "../deploy/launch-agent.js";
 import { doctor } from "../server/doctor.js";
-import { generateClientToken, revokeClientToken } from "../server/token-cli.js";
+import { ensureClientToken, generateClientToken, revokeClientToken } from "../server/token-cli.js";
+import { parseDaemonConfig } from "../server/config.js";
 import type { ClientCapability } from "../auth/token-authenticator.js";
 
 const LABEL = "com.local.codex-companion-mcp";
 const uid = process.getuid?.() ?? 0;
 const domain = `gui/${uid}`;
-const projectRoot = path.resolve(process.env.CODEX_COMPANION_PROJECT_ROOT ?? process.cwd());
-const stateRoot = path.resolve(process.env.CODEX_COMPANION_STATE_ROOT ?? path.join(os.homedir(), ".codex-companion"));
 const plistPath = path.join(os.homedir(), "Library", "LaunchAgents", `${LABEL}.plist`);
 
 async function main(): Promise<void> {
@@ -27,6 +26,7 @@ async function main(): Promise<void> {
     case "logs": printLogs(); return;
     case "doctor": console.log(JSON.stringify(await doctor(), null, 2)); return;
     case "token":
+      const { stateRoot } = parseDaemonConfig();
       if (subcommand === "revoke") {
         const clientId = process.argv[4];
         if (!clientId) throw new Error("Use token revoke <client-id>.");
@@ -58,14 +58,16 @@ async function main(): Promise<void> {
 }
 
 function install(): void {
+  const config = parseDaemonConfig();
+  const { projectRoot, stateRoot } = config;
   if (!existsSync(path.join(projectRoot, "dist", "server", "main.js"))) {
     throw new Error("Build missing. Run npm ci && npm run build first.");
   }
-  assertCompatibleCodex();
+  assertCompatibleCodex(config.supportedCodexVersion, config.versionMode);
   mkdirSync(path.join(stateRoot, "logs"), { recursive: true, mode: 0o700 });
   mkdirSync(path.dirname(plistPath), { recursive: true });
   const hostToken = path.join(os.homedir(), ".config", "codex-companion", "token");
-  if (!existsSync(hostToken)) generateClientToken({
+  ensureClientToken({
     clientId: "host-claude",
     stateRoot,
     tokenFile: hostToken,
@@ -73,15 +75,15 @@ function install(): void {
     capabilities: ["review", "write", "transfer", "host_transfer_path"]
   });
   const ccToken = path.join(stateRoot, "tokens", "cc");
-  if (!existsSync(ccToken)) generateClientToken({ clientId: "cc", stateRoot, tokenFile: ccToken });
+  ensureClientToken({ clientId: "cc", stateRoot, tokenFile: ccToken });
   const nodeDir = path.dirname(process.execPath);
   const plist = renderLaunchAgent({
     label: LABEL,
     nodeBin: process.execPath,
     projectRoot,
     stateRoot,
-    workspaceRoot: process.env.CODEX_COMPANION_WORKSPACE ?? path.join(os.homedir(), "workspace"),
-    port: Number(process.env.CODEX_COMPANION_PORT ?? 47831),
+    workspaceRoot: config.hostRoot,
+    port: config.port,
     path: `${nodeDir}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`
   });
   writeFileSync(plistPath, plist, { mode: 0o644 });
@@ -91,12 +93,11 @@ function install(): void {
   console.log(`The cc client token is stored at ${ccToken}; copy it to /home/claude/.config/codex-companion/token with mode 0600.`);
 }
 
-function assertCompatibleCodex(): void {
-  const supported = (process.env.CODEX_COMPANION_SUPPORTED_CODEX_VERSION ?? "0.144.1")
+function assertCompatibleCodex(supportedVersions: string, mode: "strict" | "warn"): void {
+  const supported = supportedVersions
     .split(",")
     .map((value) => value.trim())
     .filter(Boolean);
-  const mode = process.env.CODEX_COMPANION_CODEX_VERSION_MODE === "warn" ? "warn" : "strict";
   const result = spawnSync("codex", ["--version"], { encoding: "utf8", shell: false });
   if (result.error || result.status !== 0) {
     throw result.error ?? new Error(`codex --version exited ${result.status}`);
@@ -116,10 +117,11 @@ function uninstall(purge: boolean): void {
   if (purge) {
     throw new Error("Automatic purge is intentionally unsupported; inspect and remove the state directory explicitly.");
   }
-  console.log(`Uninstalled ${LABEL}; state retained at ${stateRoot}.`);
+  console.log(`Uninstalled ${LABEL}; state retained at ${parseDaemonConfig().stateRoot}.`);
 }
 
 function printLogs(): void {
+  const { stateRoot } = parseDaemonConfig();
   for (const name of ["daemon.out.log", "daemon.err.log"]) {
     const file = path.join(stateRoot, "logs", name);
     if (existsSync(file)) console.log(`== ${name} ==\n${readFileSync(file, "utf8").slice(-20_000)}`);

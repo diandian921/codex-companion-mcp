@@ -4,6 +4,7 @@ import path from "node:path";
 
 import Database from "better-sqlite3";
 import type { ClientTokenRecord } from "../auth/token-authenticator.js";
+import { CompanionError } from "../errors.js";
 
 export type JobStatus =
   | "queued"
@@ -185,7 +186,7 @@ export class JobStore {
 
   require(jobId: string): JobRecord {
     const job = this.get(jobId);
-    if (!job) throw new Error(`Unknown job: ${jobId}`);
+    if (!job) throw new CompanionError("JOB_NOT_FOUND", `Unknown job: ${jobId}`);
     return job;
   }
 
@@ -246,9 +247,11 @@ export class JobStore {
   upsertClient(record: ClientTokenRecord): void {
     this.#db.prepare(
       `INSERT INTO clients
-       (client_id, token_hash, capabilities_json, allowed_roots_json, max_active_jobs, enabled, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
+       (client_id, token_hash, pending_token_hash, capabilities_json, allowed_roots_json,
+        max_active_jobs, enabled, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(client_id) DO UPDATE SET token_hash = excluded.token_hash,
+       pending_token_hash = excluded.pending_token_hash,
        capabilities_json = excluded.capabilities_json,
        allowed_roots_json = excluded.allowed_roots_json,
        max_active_jobs = excluded.max_active_jobs, enabled = excluded.enabled,
@@ -256,12 +259,17 @@ export class JobStore {
     ).run(
       record.clientId,
       record.tokenHash,
+      record.pendingTokenHash ?? null,
       JSON.stringify(record.capabilities ?? []),
       JSON.stringify(record.allowedRoots ?? []),
       record.maxActiveJobs ?? 1,
       record.enabled ? 1 : 0,
       new Date().toISOString()
     );
+  }
+
+  deleteClient(clientId: string): boolean {
+    return this.#db.prepare("DELETE FROM clients WHERE client_id = ?").run(clientId).changes > 0;
   }
 
   revokeClient(clientId: string): boolean {
@@ -354,7 +362,7 @@ export class JobStore {
 
   appendEvent(jobId: string, phase: string, summary: string): JobEvent {
     const safeSummary = summary.slice(0, 2_000);
-    const createdAt = new Date().toISOString();
+    const createdAt = new Date(this.#now()).toISOString();
     const seq = this.#db.transaction(() => {
       this.require(jobId);
       const row = this.#db
@@ -370,11 +378,12 @@ export class JobStore {
     return { jobId, seq, phase, summary: safeSummary, createdAt };
   }
 
-  events(jobId: string, afterSeq = 0): JobEvent[] {
+  events(jobId: string, afterSeq = 0, limit = 200): JobEvent[] {
+    const boundedLimit = Math.min(Math.max(Math.trunc(limit), 1), 1_000);
     return (
       this.#db
-        .prepare("SELECT * FROM job_events WHERE job_id = ? AND seq > ? ORDER BY seq")
-        .all(jobId, afterSeq) as DbEvent[]
+        .prepare("SELECT * FROM job_events WHERE job_id = ? AND seq > ? ORDER BY seq LIMIT ?")
+        .all(jobId, afterSeq, boundedLimit) as DbEvent[]
     ).map((row) => ({
       jobId: row.job_id,
       seq: row.seq,
@@ -385,26 +394,48 @@ export class JobStore {
   }
 
   reconcileInterrupted(): number {
-    const now = new Date().toISOString();
+    const nowMs = this.#now();
+    const now = new Date(nowMs).toISOString();
+    const resultExpiresAt = new Date(nowMs + this.#resultTtlMs).toISOString();
     return this.#db
       .prepare(
         `UPDATE jobs SET status = 'interrupted', worker_pid = NULL, finished_at = ?,
-         error_code = 'DAEMON_RESTARTED', error_message = 'Daemon restarted while the job was running.'
+         result_expires_at = ?, error_code = 'DAEMON_RESTARTED',
+         error_message = 'Daemon restarted while the job was running.'
          WHERE status = 'running'`
       )
-      .run(now).changes;
+      .run(now, resultExpiresAt).changes;
   }
 
-  pruneExpiredResults(now = new Date()): number {
-    return this.#db.prepare(
-      "UPDATE jobs SET result_json = NULL, partial_result = NULL WHERE result_expires_at IS NOT NULL AND result_expires_at <= ?"
-    ).run(now.toISOString()).changes;
+  pruneExpiredResults(now = new Date(this.#now())): number {
+    const cutoff = now.toISOString();
+    return this.#db.transaction(() => {
+      const redacted = this.#db.prepare(
+        `UPDATE jobs SET input_json = NULL, result_json = NULL, partial_result = NULL,
+         error_message = NULL
+         WHERE result_expires_at IS NOT NULL AND result_expires_at <= ? AND
+         (input_json IS NOT NULL OR result_json IS NOT NULL OR partial_result IS NOT NULL OR
+          error_message IS NOT NULL OR EXISTS (
+            SELECT 1 FROM job_events WHERE job_events.job_id = jobs.job_id
+          ))`
+      ).run(cutoff).changes;
+      this.#db.prepare(
+        `DELETE FROM job_events WHERE job_id IN (
+           SELECT job_id FROM jobs WHERE result_expires_at IS NOT NULL AND result_expires_at <= ?
+         )`
+      ).run(cutoff);
+      return redacted;
+    })();
   }
 
-  expiredResultJobIds(now = new Date()): string[] {
+  expiredResultJobIds(now = new Date(this.#now())): string[] {
     return (
       this.#db.prepare(
-        "SELECT job_id FROM jobs WHERE result_expires_at IS NOT NULL AND result_expires_at <= ? AND result_json IS NOT NULL"
+        `SELECT job_id FROM jobs WHERE result_expires_at IS NOT NULL AND result_expires_at <= ? AND
+         (input_json IS NOT NULL OR result_json IS NOT NULL OR partial_result IS NOT NULL OR
+          error_message IS NOT NULL OR EXISTS (
+            SELECT 1 FROM job_events WHERE job_events.job_id = jobs.job_id
+          ))`
       ).all(now.toISOString()) as Array<{ job_id: string }>
     ).map((row) => row.job_id);
   }
@@ -442,6 +473,7 @@ export class JobStore {
       CREATE TABLE IF NOT EXISTS clients (
         client_id TEXT PRIMARY KEY,
         token_hash TEXT NOT NULL,
+        pending_token_hash TEXT,
         capabilities_json TEXT NOT NULL,
         allowed_roots_json TEXT NOT NULL DEFAULT '[]',
         max_active_jobs INTEGER NOT NULL DEFAULT 1,
@@ -473,10 +505,13 @@ export class JobStore {
     if (!clientColumns.some((column) => column.name === "max_active_jobs")) {
       this.#db.exec("ALTER TABLE clients ADD COLUMN max_active_jobs INTEGER NOT NULL DEFAULT 1");
     }
+    if (!clientColumns.some((column) => column.name === "pending_token_hash")) {
+      this.#db.exec("ALTER TABLE clients ADD COLUMN pending_token_hash TEXT");
+    }
     if (!columns.some((column) => column.name === "partial_result")) {
       this.#db.exec("ALTER TABLE jobs ADD COLUMN partial_result TEXT");
     }
-    this.#db.pragma("user_version = 7");
+    this.#db.pragma("user_version = 8");
   }
 }
 
@@ -512,6 +547,7 @@ type DbEvent = {
 type DbClient = {
   client_id: string;
   token_hash: string;
+  pending_token_hash: string | null;
   capabilities_json: string;
   allowed_roots_json: string;
   max_active_jobs: number;
@@ -553,6 +589,7 @@ function mapClient(row: DbClient): ClientTokenRecord {
   return {
     clientId: row.client_id,
     tokenHash: row.token_hash,
+    ...(row.pending_token_hash ? { pendingTokenHash: row.pending_token_hash } : {}),
     enabled: row.enabled === 1,
     capabilities: JSON.parse(row.capabilities_json) as NonNullable<ClientTokenRecord["capabilities"]>,
     allowedRoots: JSON.parse(row.allowed_roots_json) as string[],

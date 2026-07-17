@@ -8,7 +8,8 @@ import type { CompanionService } from "../service/companion-service.js";
 import type { JobEvent } from "../jobs/job-store.js";
 import type { ClientCapability } from "../auth/token-authenticator.js";
 import type { ReadinessGate } from "../backend/readiness-gate.js";
-import { classifyError } from "../errors.js";
+import { classifyError, CompanionError } from "../errors.js";
+import { toJobResultView, toJobStatusView } from "../service/job-view.js";
 
 const SERVER_VERSION = readServerVersion();
 
@@ -39,31 +40,32 @@ export type CompanionMcpServerOptions = {
 };
 
 const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled", "interrupted"]);
+const MAX_STATUS_EVENTS = 200;
 
 // Shared output shapes so clients can validate structured results (SDK skips validation on
 // isError responses, so the coded-error path is unaffected).
 const jobStatusEnum = z.enum(["queued", "running", "completed", "failed", "cancelled", "interrupted"]);
 const jobToolEnum = z.enum(["review", "adversarial_review", "task", "resume", "transfer"]);
-const jobRecordShape = {
+const jobStatusShape = {
   jobId: z.string(),
-  ownerClientId: z.string(),
   tool: jobToolEnum,
-  repoRoot: z.string(),
   status: jobStatusEnum,
   shared: z.boolean(),
+  resultAvailable: z.boolean(),
   threadId: z.string().optional(),
   turnId: z.string().optional(),
-  workerPid: z.number().optional(),
-  input: z.unknown().optional(),
-  result: z.unknown().optional(),
-  partialResult: z.string().optional(),
   errorCode: z.string().optional(),
   errorMessage: z.string().optional(),
   createdAt: z.string(),
   startedAt: z.string().optional(),
   finishedAt: z.string().optional()
 };
-const jobRecordObject = z.object(jobRecordShape);
+const jobStatusObject = z.object(jobStatusShape);
+const jobResultShape = {
+  ...jobStatusShape,
+  result: z.unknown().optional(),
+  partialResult: z.string().optional()
+};
 const jobEventObject = z.object({
   jobId: z.string(),
   seq: z.number(),
@@ -173,13 +175,14 @@ function registerJobTools(
         fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
         prompt: z.string().min(1).max(50_000)
       },
-      outputSchema: { job: jobRecordObject, reused: z.boolean() },
+      outputSchema: { job: jobStatusObject, reused: z.boolean() },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     },
     async (input) => handled(async () => {
       requireCapability(capabilities, "review");
       await readiness?.requireReady();
-      return service.claimStopGate(clientId, input);
+      const claimed = service.claimStopGate(clientId, input);
+      return { job: toJobStatusView(claimed.job), reused: claimed.reused };
     })
   );
 
@@ -201,18 +204,18 @@ function registerJobTools(
         model: z.string().optional(),
         shared: z.boolean().optional()
       },
-      outputSchema: jobRecordShape,
+      outputSchema: jobStatusShape,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
     async (input) => handled(async () => {
       requireCapability(capabilities, "review");
       await readiness?.requireReady();
-      return service.submitReview(clientId, {
+      return toJobStatusView(service.submitReview(clientId, {
         cwd: input.cwd,
         target: input.target,
         ...(input.model ? { model: input.model } : {}),
         ...(input.shared === undefined ? {} : { shared: input.shared })
-      });
+      }));
     })
   );
 
@@ -230,7 +233,7 @@ function registerJobTools(
         waitMs: z.number().int().min(0).max(600_000).optional(),
         afterSeq: z.number().int().min(0).optional()
       },
-      outputSchema: { job: jobRecordObject, events: z.array(jobEventObject), nextSeq: z.number() },
+      outputSchema: { job: jobStatusObject, events: z.array(jobEventObject), nextSeq: z.number() },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     },
     async ({ jobId, waitMs, afterSeq }, extra) => handled(async () => {
@@ -261,11 +264,12 @@ function registerJobTools(
           });
           for (const event of slice.events) {
             collected.push(event);
+            if (collected.length > MAX_STATUS_EVENTS) collected.shift();
             await notify(`${event.phase}: ${event.summary}`);
           }
           seq = slice.nextSeq;
           if (TERMINAL_STATUSES.has(slice.job.status) || Date.now() >= deadline) {
-            return { job: slice.job, events: collected, nextSeq: seq };
+            return { job: toJobStatusView(slice.job), events: collected, nextSeq: seq };
           }
           if (slice.events.length === 0) await notify(`waiting: ${slice.job.status}`);
         }
@@ -278,7 +282,7 @@ function registerJobTools(
       if (progressToken !== undefined) {
         for (const event of status.events) await notify(`${event.phase}: ${event.summary}`);
       }
-      return status;
+      return { ...status, job: toJobStatusView(status.job) };
     })
   );
 
@@ -298,13 +302,13 @@ function registerJobTools(
         effort: z.string().optional(),
         shared: z.boolean().optional()
       },
-      outputSchema: jobRecordShape,
+      outputSchema: jobStatusShape,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
     },
     async (input) => handled(async () => {
       requireCapability(capabilities, "write");
       await readiness?.requireReady();
-      return service.submitTask(clientId, compactTaskInput(input));
+      return toJobStatusView(service.submitTask(clientId, compactTaskInput(input)));
     })
   );
 
@@ -316,17 +320,17 @@ function registerJobTools(
         "jobId immediately. To deliver the findings with no further user action, call `status` once " +
         "with this jobId — it blocks and streams progress until it finishes — then report them.",
       inputSchema: { cwd: z.string(), focus: z.string().optional(), model: z.string().optional() },
-      outputSchema: jobRecordShape,
+      outputSchema: jobStatusShape,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
     async (input) => handled(async () => {
       requireCapability(capabilities, "review");
       await readiness?.requireReady();
-      return service.submitAdversarialReview(clientId, {
+      return toJobStatusView(service.submitAdversarialReview(clientId, {
         cwd: input.cwd,
         ...(input.focus ? { focus: input.focus } : {}),
         ...(input.model ? { model: input.model } : {})
-      });
+      }));
     })
   );
 
@@ -340,18 +344,18 @@ function registerJobTools(
         prompt: z.string().min(1),
         readOnly: z.boolean().optional()
       },
-      outputSchema: jobRecordShape,
+      outputSchema: jobStatusShape,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
     },
     async (input) => handled(async () => {
       requireCapability(capabilities, "write");
       await readiness?.requireReady();
-      return service.resume(clientId, {
+      return toJobStatusView(service.resume(clientId, {
         prompt: input.prompt,
         ...(input.jobId ? { jobId: input.jobId } : {}),
         ...(input.threadId ? { threadId: input.threadId } : {}),
         ...(input.readOnly === undefined ? {} : { readOnly: input.readOnly })
-      });
+      }));
     })
   );
 
@@ -360,10 +364,10 @@ function registerJobTools(
     {
       description: "Return the durable result of an owned terminal Codex job.",
       inputSchema: { jobId: z.string().uuid() },
-      outputSchema: jobRecordShape,
+      outputSchema: jobResultShape,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     },
-    async ({ jobId }) => handled(() => service.result(clientId, jobId))
+    async ({ jobId }) => handled(() => toJobResultView(service.result(clientId, jobId)))
   );
 
   server.registerTool(
@@ -371,10 +375,13 @@ function registerJobTools(
     {
       description: "Cancel an owned queued or running Codex job.",
       inputSchema: { jobId: z.string().uuid() },
-      outputSchema: { state: z.string(), job: jobRecordObject },
+      outputSchema: { state: z.string(), job: jobStatusObject },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }
     },
-    async ({ jobId }) => handled(() => service.cancel(clientId, jobId))
+    async ({ jobId }) => handled(async () => {
+      const cancelled = await service.cancel(clientId, jobId);
+      return { state: cancelled.state, job: toJobStatusView(cancelled.job) };
+    })
   );
 
   server.registerTool(
@@ -442,6 +449,7 @@ function registerJobTools(
         offset: z.number(),
         nextOffset: z.number(),
         size: z.number(),
+        sha256: z.string().regex(/^[a-f0-9]{64}$/),
         eof: z.boolean(),
         data: z.string()
       },
@@ -464,30 +472,36 @@ function registerJobTools(
         sourcePath: z.string().optional(),
         uploadId: z.string().uuid().optional()
       },
-      outputSchema: jobRecordShape,
+      outputSchema: jobStatusShape,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
     async (input) => handled(async () => {
       requireCapability(capabilities, "transfer");
       if (input.sourcePath) requireCapability(capabilities, "host_transfer_path");
       await readiness?.requireReady();
-      return service.submitTransfer(clientId, {
+      return toJobStatusView(await service.submitTransfer(clientId, {
         cwd: input.cwd,
         ...(input.sourcePath ? { sourcePath: input.sourcePath } : {}),
         ...(input.uploadId ? { uploadId: input.uploadId } : {})
-      });
+      }));
     })
   );
 }
 
 function requireCapability(capabilities: Set<ClientCapability>, required: ClientCapability): true {
-  if (!capabilities.has(required)) throw new Error(`Client lacks required capability: ${required}`);
+  if (!capabilities.has(required)) {
+    throw new CompanionError("FORBIDDEN", `Client lacks required capability: ${required}`);
+  }
   return true;
 }
 
 function response(value: unknown) {
+  const serialized = JSON.stringify(value, null, 2);
+  const text = Buffer.byteLength(serialized) <= 4_096
+    ? serialized
+    : `Structured result (${Buffer.byteLength(serialized)} bytes) is available in structuredContent.`;
   return {
-    content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
+    content: [{ type: "text" as const, text }],
     structuredContent: value as Record<string, unknown>
   };
 }

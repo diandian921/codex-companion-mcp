@@ -55,6 +55,7 @@ type VendorCodexModule = {
       sourcePath: string;
       env?: NodeJS.ProcessEnv;
       onProgress?: (event: string | VendorProgressEvent) => void;
+      signal?: AbortSignal;
     }
   ): Promise<{ threadId: string; stderr?: string | null }>;
 };
@@ -159,7 +160,7 @@ export class AppServerBackend implements CodexBackend {
 
   async review(request: BackendReviewRequest): Promise<BackendReviewResult> {
     const vendor = await this.#loadVendorModule();
-    const result = await vendor.runAppServerReview(request.cwd, {
+    const result = await callVendor("review", () => vendor.runAppServerReview(request.cwd, {
       target: request.target,
       env: this.#isolatedEnv(),
       ...(request.model ? { model: request.model } : {}),
@@ -171,7 +172,7 @@ export class AppServerBackend implements CodexBackend {
             }
           }
         : {})
-    });
+    }));
     if (result.status !== 0) {
       throw new CompanionError("CODEX_UNAVAILABLE", `Codex review failed.${result.stderr ? ` ${result.stderr}` : ""}`);
     }
@@ -189,7 +190,7 @@ export class AppServerBackend implements CodexBackend {
 
   async task(request: BackendTaskRequest): Promise<BackendTaskResult> {
     const vendor = await this.#loadVendorModule();
-    const result = await vendor.runAppServerTurn(request.cwd, {
+    const result = await callVendor("task", () => vendor.runAppServerTurn(request.cwd, {
       prompt: request.prompt,
       sandbox: request.readOnly ? "read-only" : "workspace-write",
       persistThread: true,
@@ -201,7 +202,7 @@ export class AppServerBackend implements CodexBackend {
       ...(request.onProgress
         ? { onProgress: (event: string | VendorProgressEvent) => request.onProgress?.(normalizeProgress(event)) }
         : {})
-    });
+    }));
     if (result.status !== 0) {
       throw new CompanionError("CODEX_UNAVAILABLE", `Codex turn failed.${result.stderr ? ` ${result.stderr}` : ""}`);
     }
@@ -219,13 +220,14 @@ export class AppServerBackend implements CodexBackend {
 
   async transfer(request: BackendTransferRequest): Promise<BackendTransferResult> {
     const vendor = await this.#loadVendorModule();
-    const result = await vendor.importExternalAgentSession(request.cwd, {
+    const result = await callVendor("transfer", () => vendor.importExternalAgentSession(request.cwd, {
       sourcePath: request.sourcePath,
       env: this.#isolatedEnv(),
+      ...(request.signal ? { signal: request.signal } : {}),
       ...(request.onProgress
         ? { onProgress: (event: string | VendorProgressEvent) => request.onProgress?.(normalizeProgress(event)) }
         : {})
-    });
+    }));
     return { threadId: result.threadId, stderr: result.stderr ?? "" };
   }
 
@@ -294,4 +296,28 @@ function normalizeProgress(event: string | VendorProgressEvent): BackendProgress
     ...(event.turnId ? { turnId: event.turnId } : {}),
     ...(event.logBody ? { fullText: event.logBody } : {})
   };
+}
+
+async function callVendor<T>(kind: "review" | "task" | "transfer", call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    if (error instanceof CompanionError) throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    const rpcCode = (error as { rpcCode?: unknown } | null)?.rpcCode;
+    if (
+      rpcCode === -32601 ||
+      /does not support .*transfer|unsupported.*Codex|update Codex/i.test(message)
+    ) {
+      throw new CompanionError("CODEX_INCOMPATIBLE", message, { cause: error });
+    }
+    if (/authentication expired|not authenticated|run (?:codex )?login|login required/i.test(message)) {
+      throw new CompanionError("CODEX_UNAUTHENTICATED", message, { cause: error });
+    }
+    const nodeCode = (error as NodeJS.ErrnoException | null)?.code;
+    if (kind === "transfer" && ["ENOENT", "EACCES", "EPERM", "EISDIR"].includes(nodeCode ?? "")) {
+      throw new CompanionError("TRANSFER_INVALID", message, { cause: error });
+    }
+    throw new CompanionError("CODEX_UNAVAILABLE", message, { cause: error });
+  }
 }

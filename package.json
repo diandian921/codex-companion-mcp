@@ -21,7 +21,7 @@
     "doctor": "tsx src/server/doctor.ts",
     "verify:vendor": "node scripts/verify-vendor-patch.mjs",
     "token:create": "tsx src/server/token-cli.ts",
-    "connector": "node dist/connector/main.js"
+    "connector": "node claude-plugin/scripts/connector.mjs"
   },
   "bin": {
     "codex-companion": "dist/cli/main.js"

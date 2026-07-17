@@ -4,8 +4,8 @@ import path from "node:path";
 import readline from "node:readline";
 
 const inContainer = fs.existsSync("/.dockerenv");
-const url = process.env.CODEX_COMPANION_URL ??
-  (inContainer ? "http://host.docker.internal:47831/mcp" : "http://127.0.0.1:47831/mcp");
+const url = gatewayUrl(process.env.CODEX_COMPANION_URL ??
+  (inContainer ? "http://host.docker.internal:47831/mcp" : "http://127.0.0.1:47831/mcp"));
 const tokenFile = process.env.CODEX_COMPANION_TOKEN_FILE ??
   path.join(os.homedir(), ".config", "codex-companion", "token");
 const token = fs.readFileSync(tokenFile, "utf8").trim();
@@ -16,11 +16,16 @@ if (!token) throw new Error(`Empty Codex Companion token file: ${tokenFile}`);
 //   inactivity — max silence between chunks once streaming (reset by every SSE chunk /
 //                request-liveness heartbeat, so a long tool call stays alive);
 //   total    — hard ceiling on the whole request that heartbeats can never lift.
-const connectTimeoutMs = Number(process.env.CODEX_COMPANION_CONNECT_TIMEOUT_MS ?? 5_000);
-const inactivityTimeoutMs = Number(process.env.CODEX_COMPANION_INACTIVITY_TIMEOUT_MS ?? 60_000);
-const totalTimeoutMs = Number(process.env.CODEX_COMPANION_TOTAL_TIMEOUT_MS ?? 30 * 60_000);
+const connectTimeoutMs = positiveIntegerEnv("CODEX_COMPANION_CONNECT_TIMEOUT_MS", 5_000, 1, 600_000);
+const inactivityTimeoutMs = positiveIntegerEnv("CODEX_COMPANION_INACTIVITY_TIMEOUT_MS", 60_000, 1, 600_000);
+const totalTimeoutMs = positiveIntegerEnv("CODEX_COMPANION_TOTAL_TIMEOUT_MS", 30 * 60_000, 1, 24 * 60 * 60_000);
 // Guardrail against a peer that streams a single event without a delimiter forever.
-const maxPendingBytes = Number(process.env.CODEX_COMPANION_MAX_SSE_EVENT_BYTES ?? 8 * 1024 * 1024);
+const maxPendingBytes = positiveIntegerEnv(
+  "CODEX_COMPANION_MAX_SSE_EVENT_BYTES",
+  8 * 1024 * 1024,
+  1_024,
+  64 * 1024 * 1024
+);
 
 const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 input.on("line", (line) => {
@@ -99,13 +104,15 @@ async function forward(line) {
       for await (const chunk of response.body) {
         armInactivity();
         pending += decoder.decode(chunk, { stream: true });
-        if (Buffer.byteLength(pending) > maxPendingBytes) {
-          throw new Error("SSE event exceeded the maximum buffered size");
-        }
         let boundary;
         while ((boundary = nextBoundary(pending)).index >= 0) {
           emitSseEvent(pending.slice(0, boundary.index));
           pending = pending.slice(boundary.index + boundary.length);
+        }
+        // Bound only the unfinished record. One network chunk may legitimately contain many
+        // complete small events and must be drained before applying the single-event limit.
+        if (Buffer.byteLength(pending) > maxPendingBytes) {
+          throw new Error("SSE event exceeded the maximum buffered size");
         }
       }
     } catch (error) {
@@ -130,9 +137,12 @@ function nextBoundary(buffer) {
 }
 
 function emitSseEvent(rawEvent) {
-  for (const row of rawEvent.split(/\r?\n/)) {
-    if (row.startsWith("data:")) emit(row.slice(5).trim());
-  }
+  const data = rawEvent
+    .split(/\r?\n/)
+    .filter((row) => row.startsWith("data:"))
+    .map((row) => row.slice(5).replace(/^ /, ""))
+    .join("\n");
+  if (data) emit(data);
 }
 
 function emitError(id, message) {
@@ -149,4 +159,38 @@ function emit(json) {
   for (const message of Array.isArray(parsed) ? parsed : [parsed]) {
     process.stdout.write(`${JSON.stringify(message)}\n`);
   }
+}
+
+function positiveIntegerEnv(key, fallback, minimum, maximum) {
+  const raw = process.env[key];
+  const value = raw === undefined ? fallback : Number(raw);
+  if (!Number.isSafeInteger(value) || value < minimum || value > maximum) {
+    throw new Error(`${key} must be an integer between ${minimum} and ${maximum}.`);
+  }
+  return value;
+}
+
+function gatewayUrl(raw) {
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error("CODEX_COMPANION_URL must be a valid local gateway URL.");
+  }
+  const allowedHosts = new Set(["127.0.0.1", "localhost", "host.docker.internal"]);
+  if (
+    parsed.protocol !== "http:" ||
+    !allowedHosts.has(parsed.hostname) ||
+    parsed.pathname !== "/mcp" ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    throw new Error(
+      "CODEX_COMPANION_URL must be http://127.0.0.1[:port]/mcp, " +
+      "http://localhost[:port]/mcp, or http://host.docker.internal[:port]/mcp."
+    );
+  }
+  return parsed.href;
 }
