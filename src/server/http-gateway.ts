@@ -31,6 +31,8 @@ export function createHttpGateway(options: {
           compatible: readiness.compatible,
           codexVersion: readiness.codexVersion,
           supportedVersion: readiness.supportedVersion,
+          mode: readiness.mode,
+          ...(readiness.compatibilityWarning ? { compatibilityWarning: readiness.compatibilityWarning } : {}),
           backend: readiness.backend
         }
       : { ready: false };

@@ -70,6 +70,26 @@ test("forced readiness probes refresh immediately and concurrent callers share o
   assert.equal((await refreshed).ready, false);
 });
 
+test("a validated version list accepts any member and strict mode rejects the rest", async () => {
+  const list = ["0.144.1", "0.144.5"];
+  assert.equal((await new ReadinessGate(backend("0.144.5", true), list).requireReady()).ready, true);
+  assert.equal((await new ReadinessGate(backend("0.144.1", true), "0.144.1,0.144.5").requireReady()).ready, true);
+  await assert.rejects(() => new ReadinessGate(backend("0.145.0", true), list).requireReady(), /unsupported/i);
+});
+
+test("warn mode serves an unvalidated version and surfaces a compatibility warning", async () => {
+  const gate = new ReadinessGate(backend("0.145.0", true), "0.144.1", { mode: "warn" });
+  const state = await gate.requireReady();
+  assert.equal(state.ready, true);
+  assert.equal(state.compatible, false);
+  assert.match(state.compatibilityWarning ?? "", /not in the validated set/i);
+  // warn mode still refuses an unauthenticated runtime.
+  await assert.rejects(
+    () => new ReadinessGate(backend("0.145.0", false), "0.144.1", { mode: "warn" }).requireReady(),
+    /authenticated/i
+  );
+});
+
 function backend(version: string, authenticated: boolean): CodexBackend {
   return {
     async probe() { return { available: true, authenticated, codexVersion: version, backend: "app-server" }; },

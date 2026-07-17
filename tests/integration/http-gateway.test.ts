@@ -46,7 +46,8 @@ test("loopback HTTP gateway requires a bearer token and serves MCP", async (t) =
     uploadStore: new UploadStore({ root: uploadRoot }),
     getReadiness: () => ({
       ready: true, available: true, authenticated: true, compatible: true,
-      codexVersion: "0.144.1", supportedVersion: "0.144.1", backend: "app-server",
+      codexVersion: "0.144.1", supportedVersion: "0.144.1", supportedVersions: ["0.144.1"],
+      mode: "strict", backend: "app-server",
       detail: "ChatGPT login active for private@example.invalid"
     }),
     createServer: () => createCompanionMcpServer({ backend, publicRoots: ["/workspace"] })

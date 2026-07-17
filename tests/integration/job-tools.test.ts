@@ -533,6 +533,95 @@ test("cancelling a queued transfer removes its consumed upload", async (t) => {
   await service.cancel("owner", blocker.jobId);
 });
 
+test("a silent status long-poll still emits liveness heartbeats on the same request", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-heartbeat-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const backend: CodexBackend = {
+    async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
+    async review() { throw new Error("unused"); },
+    async task() { throw new Error("custom executor is used"); },
+    async transfer() { throw new Error("unused"); }
+  };
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  const service = new CompanionService({
+    backend,
+    store,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] }),
+    // Executor blocks (emitting no events) so the long-poll sees only silence.
+    executor: async (_job, signal) => {
+      await new Promise<void>((_resolve, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+      );
+      return { result: null };
+    }
+  });
+  const server = createCompanionMcpServer({
+    backend, publicRoots: ["/workspace"], service, clientId: "client-a", statusHeartbeatMs: 40
+  });
+  const client = new Client({ name: "hb-client", version: "1.0.0" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  // Ordered teardown: fully drain the scheduler (which writes the aborted job's terminal state)
+  // before closing the store, mirroring the daemon's shutdown-then-close sequence.
+  t.after(async () => {
+    await client.close();
+    await server.close();
+    await service.shutdown();
+    store.close();
+  });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+
+  const submitted = await client.callTool({ name: "task", arguments: { cwd: "/workspace", prompt: "block" } });
+  const jobId = String((submitted.structuredContent as { jobId: string }).jobId);
+  await eventually(async () => service.status("client-a", jobId).status === "running");
+
+  const messages: string[] = [];
+  const result = await client.callTool(
+    { name: "status", arguments: { jobId, waitMs: 300, afterSeq: 0 } },
+    undefined,
+    { onprogress: (progress) => messages.push(String(progress.message)) }
+  );
+  assert.equal((result.structuredContent as { job: { status: string } }).job.status, "running");
+  assert.ok(messages.some((message) => /waiting: running/.test(message)), `expected a heartbeat, got ${JSON.stringify(messages)}`);
+});
+
+test("recent_jobs recovers owned job ids without leaking prompts or crossing owners", async (t) => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-recent-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const backend: CodexBackend = {
+    async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
+    async review() { throw new Error("unused"); },
+    async task(request) {
+      return { status: 0, threadId: "44444444-4444-4444-8444-444444444444", finalMessage: `secret:${request.prompt}`, stderr: "", touchedFiles: [], commandExecutions: [] };
+    },
+    async transfer() { throw new Error("unused"); }
+  };
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  const service = new CompanionService({
+    backend,
+    store,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] })
+  });
+  const mine = service.submitTask("owner", { cwd: "/workspace", prompt: "confidential prompt text" });
+  const theirs = service.submitTask("intruder", { cwd: "/workspace", prompt: "other" });
+  await eventually(async () => service.status("owner", mine.jobId).status === "completed");
+  await eventually(async () => service.status("intruder", theirs.jobId).status === "completed");
+
+  const recovered = service.recentJobs("owner", { cwd: "/workspace" });
+  assert.equal(recovered.jobs.length, 1);
+  const only = recovered.jobs[0]!;
+  assert.equal(only.jobId, mine.jobId);
+  assert.equal(only.kind, "task");
+  assert.equal(only.status, "completed");
+  assert.ok(only.createdAt && only.updatedAt);
+  // Redaction: the summary must not carry prompt or result text.
+  assert.doesNotMatch(JSON.stringify(recovered), /confidential|secret:/);
+  // State filter excludes non-matching jobs; owner scoping hides the intruder's job.
+  assert.equal(service.recentJobs("owner", { states: ["running"] }).jobs.length, 0);
+  assert.equal(service.recentJobs("intruder").jobs.some((job) => job.jobId === mine.jobId), false);
+});
+
 async function eventually(predicate: () => Promise<boolean>): Promise<void> {
   const deadline = Date.now() + 2_000;
   while (!(await predicate())) {

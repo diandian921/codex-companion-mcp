@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      # Unit, contract, and integration suites are hermetic: the contract tests use a bundled
+      # fake Codex on PATH and the connector test uses a local mock server, so no real Codex CLI
+      # or container is needed here. The RUN_*-gated e2e suites stay out of CI by design.
+      - run: npm test

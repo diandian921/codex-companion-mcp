@@ -10,7 +10,17 @@ const tokenFile = process.env.CODEX_COMPANION_TOKEN_FILE ??
   path.join(os.homedir(), ".config", "codex-companion", "token");
 const token = fs.readFileSync(tokenFile, "utf8").trim();
 if (!token) throw new Error(`Empty Codex Companion token file: ${tokenFile}`);
-const timeoutMs = Number(process.env.CODEX_COMPANION_CONNECT_TIMEOUT_MS ?? 5_000);
+
+// Three independent bounds, per the native-tasks design:
+//   connect  — time to receive response headers (first byte);
+//   inactivity — max silence between chunks once streaming (reset by every SSE chunk /
+//                request-liveness heartbeat, so a long tool call stays alive);
+//   total    — hard ceiling on the whole request that heartbeats can never lift.
+const connectTimeoutMs = Number(process.env.CODEX_COMPANION_CONNECT_TIMEOUT_MS ?? 5_000);
+const inactivityTimeoutMs = Number(process.env.CODEX_COMPANION_INACTIVITY_TIMEOUT_MS ?? 60_000);
+const totalTimeoutMs = Number(process.env.CODEX_COMPANION_TOTAL_TIMEOUT_MS ?? 30 * 60_000);
+// Guardrail against a peer that streams a single event without a delimiter forever.
+const maxPendingBytes = Number(process.env.CODEX_COMPANION_MAX_SSE_EVENT_BYTES ?? 8 * 1024 * 1024);
 
 const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 input.on("line", (line) => {
@@ -31,32 +41,97 @@ input.on("line", (line) => {
   });
 });
 
-async function forward(line, request) {
-  const waitMs = request?.method === "tools/call" && request?.params?.name === "status"
-    ? Number(request?.params?.arguments?.waitMs ?? 0)
-    : 0;
-  const requestTimeoutMs = Math.max(timeoutMs, Number.isFinite(waitMs) ? waitMs + 2_000 : timeoutMs);
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${token}`,
-      accept: "application/json, text/event-stream",
-      "content-type": "application/json"
-    },
-    body: line,
-    signal: AbortSignal.timeout(requestTimeoutMs)
-  });
-  if (response.status === 202 || response.status === 204) return;
-  const body = await response.text();
-  if (!response.ok) throw new Error(`gateway returned HTTP ${response.status}: ${body.slice(0, 500)}`);
-  if ((response.headers.get("content-type") ?? "").includes("text/event-stream")) {
-    for (const event of body.split(/\r?\n\r?\n/)) {
-      for (const row of event.split(/\r?\n/)) {
-        if (row.startsWith("data:")) emit(row.slice(5).trim());
-      }
+async function forward(line) {
+  const controller = new AbortController();
+  let reason = "";
+  const abort = (why) => { reason = why; controller.abort(); };
+
+  // Connect/first-byte timer: only covers the wait for response headers.
+  let connectTimer = setTimeout(() => abort(`connect timeout after ${connectTimeoutMs}ms`), connectTimeoutMs);
+  // Total-execution ceiling: armed for the whole request; heartbeats never extend it.
+  const totalTimer = setTimeout(() => abort(`total timeout after ${totalTimeoutMs}ms`), totalTimeoutMs);
+  let inactivityTimer;
+  const armInactivity = () => {
+    clearTimeout(inactivityTimer);
+    inactivityTimer = setTimeout(() => abort(`inactivity timeout after ${inactivityTimeoutMs}ms`), inactivityTimeoutMs);
+  };
+
+  try {
+    let response;
+    try {
+      response = await fetch(url, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          accept: "application/json, text/event-stream",
+          "content-type": "application/json"
+        },
+        body: line,
+        signal: controller.signal
+      });
+    } catch (error) {
+      throw new Error(controller.signal.aborted ? reason || "request aborted" : error.message);
     }
-  } else {
-    emit(body);
+    clearTimeout(connectTimer);
+    connectTimer = undefined;
+
+    if (response.status === 202 || response.status === 204) return;
+
+    const contentType = response.headers.get("content-type") ?? "";
+    if (!contentType.includes("text/event-stream")) {
+      const body = await response.text();
+      if (!response.ok) throw new Error(`gateway returned HTTP ${response.status}: ${body.slice(0, 500)}`);
+      emit(body);
+      return;
+    }
+
+    if (!response.ok) {
+      const body = await response.text();
+      throw new Error(`gateway returned HTTP ${response.status}: ${body.slice(0, 500)}`);
+    }
+
+    // Incremental SSE: decode and forward each event the moment it completes, keeping only the
+    // trailing partial event in memory so a 30-minute call never accumulates full SSE history.
+    armInactivity();
+    const decoder = new TextDecoder("utf8");
+    let pending = "";
+    try {
+      for await (const chunk of response.body) {
+        armInactivity();
+        pending += decoder.decode(chunk, { stream: true });
+        if (Buffer.byteLength(pending) > maxPendingBytes) {
+          throw new Error("SSE event exceeded the maximum buffered size");
+        }
+        let boundary;
+        while ((boundary = nextBoundary(pending)).index >= 0) {
+          emitSseEvent(pending.slice(0, boundary.index));
+          pending = pending.slice(boundary.index + boundary.length);
+        }
+      }
+    } catch (error) {
+      throw new Error(controller.signal.aborted ? reason || "stream aborted" : error.message);
+    }
+    pending += decoder.decode();
+    if (pending.trim()) emitSseEvent(pending);
+  } finally {
+    clearTimeout(connectTimer);
+    clearTimeout(inactivityTimer);
+    clearTimeout(totalTimer);
+  }
+}
+
+// Earliest SSE record boundary — "\n\n" (len 2) or "\r\n\r\n" (len 4), whichever comes first.
+function nextBoundary(buffer) {
+  const lf = buffer.indexOf("\n\n");
+  const crlf = buffer.indexOf("\r\n\r\n");
+  if (crlf >= 0 && (lf < 0 || crlf <= lf)) return { index: crlf, length: 4 };
+  if (lf >= 0) return { index: lf, length: 2 };
+  return { index: -1, length: 0 };
+}
+
+function emitSseEvent(rawEvent) {
+  for (const row of rawEvent.split(/\r?\n/)) {
+    if (row.startsWith("data:")) emit(row.slice(5).trim());
   }
 }
 

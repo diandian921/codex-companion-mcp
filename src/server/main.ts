@@ -33,9 +33,11 @@ export function startDaemon(env: NodeJS.ProcessEnv = process.env) {
     runtimeCodexHome: path.join(stateRoot, "codex-home"),
     runtimeHome: path.join(stateRoot, "runtime-home")
   });
+  const versionMode = env.CODEX_COMPANION_CODEX_VERSION_MODE === "warn" ? "warn" : "strict";
   const readiness = new ReadinessGate(
     backend,
-    env.CODEX_COMPANION_SUPPORTED_CODEX_VERSION ?? "0.144.1"
+    env.CODEX_COMPANION_SUPPORTED_CODEX_VERSION ?? "0.144.1",
+    { mode: versionMode }
   );
   const resultTtlDays = Number(env.CODEX_COMPANION_RESULT_TTL_DAYS ?? 7);
   const store = new JobStore(path.join(stateRoot, "jobs.sqlite3"), {
@@ -45,7 +47,6 @@ export function startDaemon(env: NodeJS.ProcessEnv = process.env) {
   for (const jobId of store.expiredResultJobIds()) artifactStore.remove(jobId);
   store.pruneExpiredResults();
   store.pruneExpiredStopGateLeases();
-  const records = store.listClients();
   terminateStaleWorkers(store, "worker-main.js");
   store.reconcileInterrupted();
   const preserveUploadRoots = store.listQueued().flatMap((job) => {
@@ -79,7 +80,7 @@ export function startDaemon(env: NodeJS.ProcessEnv = process.env) {
     })
   });
   const app = createHttpGateway({
-    authenticator: new TokenAuthenticator(records),
+    authenticator: new TokenAuthenticator(() => store.listClients()),
     uploadStore,
     getReadiness: () => readiness.snapshot(),
     createServer: (client) =>

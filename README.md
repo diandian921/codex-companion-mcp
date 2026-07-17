@@ -14,6 +14,7 @@ Codex 登录凭据始终留在宿主机。容器只保存独立的 MCP client to
 - 每个活动 Job 使用独立 Worker 和独立 `codex app-server`，不会复用有 busy 限制的官方 broker。
 - runtime 使用独立 `CODEX_HOME`，只链接宿主 `auth.json`；宿主 Codex 插件、配置和下游 MCP 不会被容器间接继承。
 - Review 固定 `read-only`；Task 最多 `workspace-write`；approval policy 固定 `never`。
+- Codex 版本兼容为「已验证版本集合」：`CODEX_COMPANION_SUPPORTED_CODEX_VERSION` 接受逗号分隔的多个版本。默认 `strict` 模式对集合外版本拒绝服务；设 `CODEX_COMPANION_CODEX_VERSION_MODE=warn` 可在手动验证后继续服务，`setup`/`/healthz` 会带上 `compatibilityWarning`。
 
 详细决策见[设计文档](docs/design/2026-07-15-codex-companion-mcp-design.md)、[实施计划](docs/plans/2026-07-15-codex-companion-mcp-implementation-plan.md)和[计划变更记录](docs/plan-changes.md)。
 
@@ -85,9 +86,13 @@ Claude Code 中提供：
 - `/codex-mcp:artifact`：分块读取超大结果。
 - `/codex-mcp:transfer`：把当前 Claude transcript 导入可继续的 Codex thread。
 
-Job 默认快速返回 `jobId`。`status(waitMs, afterSeq)` 支持最多 30 秒长轮询、事件游标和标准 MCP progress notification。daemon 重启时，排队 Job 继续调度；正在运行的 Job 标为 `interrupted`，不会自动重跑写操作。
+MCP 工具面还提供 recovery-only 的 `recent_jobs(cwd?, states?, limit?)`：只在 Client 丢失 `jobId`（如断线）时用来找回自己的 Job，仅返回 `jobId/kind/status/createdAt/updatedAt` 和有限安全摘要，不含 prompt、源码或结果，也不会重跑任务；正常流程不使用它，取回 `jobId` 后照常走 `status/result/cancel`。
+
+Job 默认快速返回 `jobId`。`status(waitMs, afterSeq)` 支持最多 30 秒长轮询、事件游标和标准 MCP progress notification；等待期间即使没有新事件，也会在同一请求通道按 `statusHeartbeatMs`（默认 3 秒）发送单调的存活心跳，只续期 Client 的 inactivity timeout，不突破 `waitMs` 上限。daemon 重启时，排队 Job 继续调度；正在运行的 Job 标为 `interrupted`，不会自动重跑写操作。
 
 同一 repo 和同一 Codex thread 都有互斥锁；全局最多两个活动 Worker、每 client 默认一个。
+
+connector（`claude-plugin/scripts/connector.mjs`）增量转发 SSE，逐条 `data` 事件立即写回 stdio，不缓存完整历史；三种超时相互独立、可用环境变量覆盖：连接/首字节 `CODEX_COMPANION_CONNECT_TIMEOUT_MS`（默认 5 秒）、请求 inactivity `CODEX_COMPANION_INACTIVITY_TIMEOUT_MS`（默认 60 秒，被每个 SSE 分片或心跳续期）、工具总执行 `CODEX_COMPANION_TOTAL_TIMEOUT_MS`（默认 30 分钟，心跳不能突破）。Client 侧的 MCP timeout 需显式设为大于典型 Codex 任务耗时。
 
 ## Stop review gate
 
@@ -125,10 +130,9 @@ token 管理：
 node dist/cli/main.js token create <client-id> [token-file] --roots=/workspace --capabilities=review,write,transfer --max-active=1
 node dist/cli/main.js token rotate <client-id> [token-file] --roots=/workspace,/Users/your-user/workspace --capabilities=review,write,transfer,host_transfer_path --max-active=2
 node dist/cli/main.js token revoke <client-id>
-node dist/cli/main.js restart
 ```
 
-token 数据库只保存 SHA-256 哈希。rotate/revoke 后重启 daemon 才会刷新内存中的鉴权表。
+token 数据库只保存 SHA-256 哈希。daemon 每次请求都实时查库鉴权，因此 rotate/revoke 在下一次请求即生效，无需 restart。
 `host_transfer_path` 只授予宿主可信 client；容器 `cc` 只保留 `transfer`，必须先走 owner-bound uploadId，不能让 daemon 代读宿主 `~/.claude/projects`。
 
 日志位于 `~/.codex-companion/logs/`；普通日志不记录 token、完整 prompt、源码、transcript 或 reasoning。

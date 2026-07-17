@@ -206,6 +206,32 @@ export class JobStore {
     ).map(mapJob);
   }
 
+  recentByOwner(
+    ownerClientId: string,
+    options: { repoRoot?: string; states?: JobStatus[]; limit?: number } = {}
+  ): JobRecord[] {
+    const limit = Math.min(Math.max(Math.trunc(options.limit ?? 20), 1), 100);
+    const states = options.states?.length ? [...new Set(options.states)] : undefined;
+    const clauses = ["owner_client_id = ?"];
+    const params: Array<string | number> = [ownerClientId];
+    if (options.repoRoot) {
+      clauses.push("repo_root = ?");
+      params.push(options.repoRoot);
+    }
+    if (states) {
+      clauses.push(`status IN (${states.map(() => "?").join(", ")})`);
+      params.push(...states);
+    }
+    params.push(limit);
+    return (
+      this.#db
+        .prepare(
+          `SELECT * FROM jobs WHERE ${clauses.join(" AND ")} ORDER BY created_at DESC, rowid DESC LIMIT ?`
+        )
+        .all(...params) as DbJob[]
+    ).map(mapJob);
+  }
+
   listClients(): ClientTokenRecord[] {
     return (
       this.#db.prepare("SELECT * FROM clients ORDER BY client_id").all() as DbClient[]

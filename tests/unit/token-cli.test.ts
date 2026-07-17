@@ -42,3 +42,18 @@ test("client tokens are hashed in SQLite, written 0600, rotatable, and revocable
   assert.equal(new TokenAuthenticator(revokedStore.listClients()).authenticate(`Bearer ${second}`), undefined);
   revokedStore.close();
 });
+
+test("a live provider revokes tokens on the next request without a fresh authenticator", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-token-live-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const tokenFile = path.join(root, "config", "token");
+  generateClientToken({ clientId: "cc", stateRoot: root, tokenFile, capabilities: ["review"] });
+  const token = readFileSync(tokenFile, "utf8").trim();
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  // One long-lived authenticator backed by a live store provider — the daemon never rebuilds it.
+  const authenticator = new TokenAuthenticator(() => store.listClients());
+  assert.equal(authenticator.authenticate(`Bearer ${token}`)?.clientId, "cc");
+  assert.equal(revokeClientToken({ clientId: "cc", stateRoot: root }), true);
+  assert.equal(authenticator.authenticate(`Bearer ${token}`), undefined);
+});

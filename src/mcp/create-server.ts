@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
 
@@ -7,7 +9,16 @@ import type { ClientCapability } from "../auth/token-authenticator.js";
 import type { ReadinessGate } from "../backend/readiness-gate.js";
 import { classifyError } from "../errors.js";
 
-const SERVER_VERSION = "0.1.0";
+const SERVER_VERSION = readServerVersion();
+
+function readServerVersion(): string {
+  try {
+    const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version?: string };
+    return pkg.version ?? "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+}
 
 export type CompanionMcpServerOptions = {
   backend: CodexBackend;
@@ -17,7 +28,43 @@ export type CompanionMcpServerOptions = {
   capabilities?: ClientCapability[];
   readiness?: ReadinessGate;
   maxActiveJobs?: number;
+  // Interval for request-liveness heartbeats sent during a silent `status` long-poll.
+  // Must be smaller than the MCP client's inactivity timeout. Defaults to 3s.
+  statusHeartbeatMs?: number;
 };
+
+const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled", "interrupted"]);
+
+// Shared output shapes so clients can validate structured results (SDK skips validation on
+// isError responses, so the coded-error path is unaffected).
+const jobStatusEnum = z.enum(["queued", "running", "completed", "failed", "cancelled", "interrupted"]);
+const jobToolEnum = z.enum(["review", "adversarial_review", "task", "resume", "transfer"]);
+const jobRecordShape = {
+  jobId: z.string(),
+  ownerClientId: z.string(),
+  tool: jobToolEnum,
+  repoRoot: z.string(),
+  status: jobStatusEnum,
+  shared: z.boolean(),
+  threadId: z.string().optional(),
+  turnId: z.string().optional(),
+  workerPid: z.number().optional(),
+  input: z.unknown().optional(),
+  result: z.unknown().optional(),
+  errorCode: z.string().optional(),
+  errorMessage: z.string().optional(),
+  createdAt: z.string(),
+  startedAt: z.string().optional(),
+  finishedAt: z.string().optional()
+};
+const jobRecordObject = z.object(jobRecordShape);
+const jobEventObject = z.object({
+  jobId: z.string(),
+  seq: z.number(),
+  phase: z.string(),
+  summary: z.string(),
+  createdAt: z.string()
+});
 
 export function createCompanionMcpServer(options: CompanionMcpServerOptions): McpServer {
   const server = new McpServer({
@@ -78,7 +125,8 @@ export function createCompanionMcpServer(options: CompanionMcpServerOptions): Mc
       options.service,
       options.clientId ?? "local-client",
       new Set(options.capabilities ?? ["review", "write", "transfer"]),
-      options.readiness
+      options.readiness,
+      options.statusHeartbeatMs ?? 3_000
     );
   }
 
@@ -94,6 +142,7 @@ function advertisedCapabilities(capabilities?: ClientCapability[]): string[] {
     "result",
     "artifact",
     "cancel",
+    "recent_jobs",
     ...(allowed.has("transfer") ? ["transfer"] : [])
   ];
 }
@@ -103,7 +152,8 @@ function registerJobTools(
   service: CompanionService,
   clientId: string,
   capabilities: Set<ClientCapability>,
-  readiness?: ReadinessGate
+  readiness?: ReadinessGate,
+  statusHeartbeatMs = 3_000
 ): void {
   server.registerTool(
     "stop_gate_acquire",
@@ -115,6 +165,7 @@ function registerJobTools(
         fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
         prompt: z.string().min(1).max(50_000)
       },
+      outputSchema: { job: jobRecordObject, reused: z.boolean() },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     },
     async (input) => handled(async () => {
@@ -139,6 +190,7 @@ function registerJobTools(
         model: z.string().optional(),
         shared: z.boolean().optional()
       },
+      outputSchema: jobRecordShape,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
     async (input) => handled(async () => {
@@ -162,24 +214,46 @@ function registerJobTools(
         waitMs: z.number().int().min(0).max(30_000).optional(),
         afterSeq: z.number().int().min(0).optional()
       },
+      outputSchema: { job: jobRecordObject, events: z.array(jobEventObject), nextSeq: z.number() },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     },
     async ({ jobId, waitMs, afterSeq }, extra) => handled(async () => {
+      const progressToken = extra._meta?.progressToken;
+      let progress = 0;
+      const notify = (message: string) =>
+        extra.sendNotification({
+          method: "notifications/progress",
+          params: { progressToken: progressToken!, progress: ++progress, message }
+        });
+
+      // Heartbeat mode: when the caller supplies a progressToken and asks us to wait, keep the
+      // request alive by emitting monotonic progress on the same response stream — real JobEvents
+      // as soon as they exist, and otherwise a liveness tick every statusHeartbeatMs during
+      // silence. Heartbeats only renew the client's inactivity timeout; the waitMs cap still holds.
+      if (progressToken !== undefined && (waitMs ?? 0) > 0) {
+        const deadline = Date.now() + Math.min(Math.max(waitMs ?? 0, 0), 30_000);
+        let seq = Math.max(afterSeq ?? 0, 0);
+        while (true) {
+          const remaining = deadline - Date.now();
+          const slice = await service.waitStatus(clientId, jobId, {
+            waitMs: Math.max(0, Math.min(statusHeartbeatMs, remaining)),
+            afterSeq: seq
+          });
+          for (const event of slice.events) await notify(`${event.phase}: ${event.summary}`);
+          seq = slice.nextSeq;
+          if (slice.events.length > 0 || TERMINAL_STATUSES.has(slice.job.status) || Date.now() >= deadline) {
+            return slice;
+          }
+          await notify(`waiting: ${slice.job.status}`);
+        }
+      }
+
       const status = await service.waitStatus(clientId, jobId, {
         ...(waitMs === undefined ? {} : { waitMs }),
         ...(afterSeq === undefined ? {} : { afterSeq })
       });
-      if (extra._meta?.progressToken !== undefined) {
-        for (const event of status.events) {
-          await extra.sendNotification({
-            method: "notifications/progress",
-            params: {
-              progressToken: extra._meta.progressToken,
-              progress: event.seq,
-              message: `${event.phase}: ${event.summary}`
-            }
-          });
-        }
+      if (progressToken !== undefined) {
+        for (const event of status.events) await notify(`${event.phase}: ${event.summary}`);
       }
       return status;
     })
@@ -197,6 +271,7 @@ function registerJobTools(
         effort: z.string().optional(),
         shared: z.boolean().optional()
       },
+      outputSchema: jobRecordShape,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
     },
     async (input) => handled(async () => {
@@ -211,6 +286,7 @@ function registerJobTools(
     {
       description: "Start a strict read-only adversarial Codex review with optional focus.",
       inputSchema: { cwd: z.string(), focus: z.string().optional(), model: z.string().optional() },
+      outputSchema: jobRecordShape,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
     async (input) => handled(async () => {
@@ -234,6 +310,7 @@ function registerJobTools(
         prompt: z.string().min(1),
         readOnly: z.boolean().optional()
       },
+      outputSchema: jobRecordShape,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
     },
     async (input) => handled(async () => {
@@ -253,6 +330,7 @@ function registerJobTools(
     {
       description: "Return the durable result of an owned terminal Codex job.",
       inputSchema: { jobId: z.string().uuid() },
+      outputSchema: jobRecordShape,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     },
     async ({ jobId }) => handled(() => service.result(clientId, jobId))
@@ -263,9 +341,45 @@ function registerJobTools(
     {
       description: "Cancel an owned queued or running Codex job.",
       inputSchema: { jobId: z.string().uuid() },
+      outputSchema: { state: z.string(), job: jobRecordObject },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }
     },
     async ({ jobId }) => handled(() => service.cancel(clientId, jobId))
+  );
+
+  server.registerTool(
+    "recent_jobs",
+    {
+      description:
+        "Recovery only: list this client's recent Codex jobs (id, kind, status, timestamps) when the " +
+        "original job id was lost, e.g. after a disconnect. Never returns prompts, sources, or results, " +
+        "and never re-runs a job. Do not use it in normal flows; pass a recovered jobId to status/result/cancel.",
+      inputSchema: {
+        cwd: z.string().optional(),
+        states: z
+          .array(z.enum(["queued", "running", "completed", "failed", "cancelled", "interrupted"]))
+          .optional(),
+        limit: z.number().int().min(1).max(100).optional()
+      },
+      outputSchema: {
+        jobs: z.array(z.object({
+          jobId: z.string(),
+          kind: jobToolEnum,
+          status: jobStatusEnum,
+          shared: z.boolean(),
+          threadId: z.string().optional(),
+          createdAt: z.string(),
+          updatedAt: z.string(),
+          summary: z.string().optional()
+        }))
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+    },
+    async (input) => handled(() => service.recentJobs(clientId, {
+      ...(input.cwd ? { cwd: input.cwd } : {}),
+      ...(input.states ? { states: input.states } : {}),
+      ...(input.limit === undefined ? {} : { limit: input.limit })
+    }))
   );
 
   server.registerTool(
@@ -276,6 +390,14 @@ function registerJobTools(
         artifactId: z.string().uuid(),
         offset: z.number().int().min(0).optional(),
         limit: z.number().int().min(1).max(65_536).optional()
+      },
+      outputSchema: {
+        artifactId: z.string(),
+        offset: z.number(),
+        nextOffset: z.number(),
+        size: z.number(),
+        eof: z.boolean(),
+        data: z.string()
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     },
@@ -296,6 +418,7 @@ function registerJobTools(
         sourcePath: z.string().optional(),
         uploadId: z.string().uuid().optional()
       },
+      outputSchema: jobRecordShape,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
     async (input) => handled(async () => {

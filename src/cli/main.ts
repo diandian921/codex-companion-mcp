@@ -92,14 +92,21 @@ function install(): void {
 }
 
 function assertCompatibleCodex(): void {
-  const supported = process.env.CODEX_COMPANION_SUPPORTED_CODEX_VERSION ?? "0.144.1";
+  const supported = (process.env.CODEX_COMPANION_SUPPORTED_CODEX_VERSION ?? "0.144.1")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+  const mode = process.env.CODEX_COMPANION_CODEX_VERSION_MODE === "warn" ? "warn" : "strict";
   const result = spawnSync("codex", ["--version"], { encoding: "utf8", shell: false });
   if (result.error || result.status !== 0) {
     throw result.error ?? new Error(`codex --version exited ${result.status}`);
   }
   const match = `${result.stdout}\n${result.stderr}`.match(/(?:codex-cli\s+)?(\d+\.\d+\.\d+)/);
-  if (match?.[1] !== supported) {
-    throw new Error(`Codex ${match?.[1] ?? "unknown"} is unsupported; expected ${supported}.`);
+  const found = match?.[1] ?? "unknown";
+  if (!supported.includes(found)) {
+    const message = `Codex ${found} is not in the validated set (${supported.join(", ")}).`;
+    if (mode === "warn") console.warn(`Warning: ${message} Installing anyway because compatibility mode is "warn".`);
+    else throw new Error(`${message} Set CODEX_COMPANION_CODEX_VERSION_MODE=warn to install anyway after validating manually.`);
   }
 }
 

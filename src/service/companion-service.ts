@@ -5,7 +5,7 @@ import type {
 } from "../backend/codex-backend.js";
 import { JobScheduler } from "../jobs/job-scheduler.js";
 import type { JobExecutor } from "../jobs/job-scheduler.js";
-import { JobStore, type JobEvent, type JobRecord } from "../jobs/job-store.js";
+import { JobStore, type JobEvent, type JobRecord, type JobStatus, type JobTool } from "../jobs/job-store.js";
 import { WorkspacePolicy } from "../policy/workspace-policy.js";
 import type { UploadStore } from "../transfer/upload-store.js";
 import { resolveHostTranscript } from "../transfer/transcript-policy.js";
@@ -16,6 +16,17 @@ import { rm } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import type { ArtifactStore } from "../artifacts/artifact-store.js";
 import { resolveRepositoryRoot } from "../policy/repository-root.js";
+
+export type RecentJobSummary = {
+  jobId: string;
+  kind: JobTool;
+  status: JobStatus;
+  shared: boolean;
+  threadId?: string;
+  createdAt: string;
+  updatedAt: string;
+  summary?: string;
+};
 
 export class CompanionService {
   readonly #store: JobStore;
@@ -235,6 +246,36 @@ export class CompanionService {
     return this.#owned(ownerClientId, jobId);
   }
 
+  // Recovery-only discovery for clients that lost the jobId (e.g. a disconnect before the
+  // original tools/call returned). Owner-scoped and deliberately redacted: it returns only
+  // ids, kind, status and timestamps — never prompts, source, transcripts or results — and it
+  // neither re-runs nor auto-attaches to any job.
+  recentJobs(
+    ownerClientId: string,
+    input: { cwd?: string; states?: JobStatus[]; limit?: number } = {}
+  ): { jobs: RecentJobSummary[] } {
+    const repoRoot = input.cwd
+      ? resolveRepositoryRoot(this.#resolveClientPath(ownerClientId, input.cwd))
+      : undefined;
+    const jobs = this.#store
+      .recentByOwner(ownerClientId, {
+        ...(repoRoot ? { repoRoot } : {}),
+        ...(input.states ? { states: input.states } : {}),
+        ...(input.limit === undefined ? {} : { limit: input.limit })
+      })
+      .map((job): RecentJobSummary => ({
+        jobId: job.jobId,
+        kind: job.tool,
+        status: job.status,
+        shared: job.shared,
+        ...(job.threadId ? { threadId: job.threadId } : {}),
+        createdAt: job.createdAt,
+        updatedAt: job.finishedAt ?? job.startedAt ?? job.createdAt,
+        ...(job.errorCode ? { summary: job.errorCode } : {})
+      }));
+    return { jobs };
+  }
+
   async waitStatus(
     ownerClientId: string,
     jobId: string,
@@ -280,10 +321,18 @@ export class CompanionService {
 
   artifact(ownerClientId: string, artifactId: string, offset = 0, limit = 65_536) {
     const job = this.#owned(ownerClientId, artifactId);
-    if (job.result === undefined) throw new Error("Job has no result artifact.");
     if (!this.#artifactStore) throw new Error("Artifact storage is not configured.");
-    this.#artifactStore.put(job.jobId, JSON.stringify(job.result));
-    return this.#artifactStore.read(artifactId, offset, limit);
+    try {
+      // Fast path: read the file written once by result(); do not re-serialize per chunk.
+      return this.#artifactStore.read(artifactId, offset, limit);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      // Not materialized yet (e.g. artifact() called before result()). Write it exactly
+      // once from the still-durable result, or report expiry cleanly if it is gone.
+      if (job.result === undefined) throw new Error("Job result has expired.");
+      this.#artifactStore.put(job.jobId, JSON.stringify(job.result));
+      return this.#artifactStore.read(artifactId, offset, limit);
+    }
   }
 
   async cancel(ownerClientId: string, jobId: string): Promise<{ state: string; job: JobRecord }> {

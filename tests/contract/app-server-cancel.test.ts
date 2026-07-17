@@ -4,9 +4,22 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { AppServerBackend } from "../../src/backend/app-server/app-server-backend.js";
 import { CompanionError } from "../../src/errors.js";
+
+// The vendored getCodexAvailability() probes `codex --version` / `codex app-server --help`
+// on the ambient PATH (it does not receive options.env), so make the fake codex reachable
+// there for the duration of the test. This keeps the suite hermetic: it no longer depends on
+// a real Codex install being present on the machine running the tests.
+function usePath(t: TestContext, binDir: string): void {
+  const previous = process.env.PATH;
+  process.env.PATH = `${binDir}${path.delimiter}${previous ?? ""}`;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PATH;
+    else process.env.PATH = previous;
+  });
+}
 
 test("aborting a vendored turn sends App Server turn/interrupt", async (t) => {
   const repo = mkdtempSync(path.join(tmpdir(), "companion-appserver-cancel-"));
@@ -20,6 +33,7 @@ test("aborting a vendored turn sends App Server turn/interrupt", async (t) => {
     process.cwd(), "vendor/openai-codex-plugin-cc/tests/fake-codex-fixture.mjs"
   )).href) as { installFakeCodex(dir: string, behavior: string): void; buildEnv(dir: string): NodeJS.ProcessEnv };
   fixture.installFakeCodex(bin, "interruptible-slow-task");
+  usePath(t, bin);
   const vendor = await import(pathToFileURL(path.join(
     process.cwd(), "vendor/openai-codex-plugin-cc/plugins/codex/scripts/lib/codex.mjs"
   )).href) as { runAppServerTurn(cwd: string, options: Record<string, unknown>): Promise<{ status: number; turnId: string }> };
@@ -64,6 +78,7 @@ test("a non-zero App Server turn becomes a coded backend failure", async (t) => 
     process.cwd(), "vendor/openai-codex-plugin-cc/tests/fake-codex-fixture.mjs"
   )).href) as { installFakeCodex(dir: string, behavior: string): void; buildEnv(dir: string): NodeJS.ProcessEnv };
   fixture.installFakeCodex(bin, "failed-task");
+  usePath(t, bin);
   const backend = new AppServerBackend({
     projectRoot: process.cwd(),
     probeCwd: repo,
