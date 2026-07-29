@@ -255,7 +255,10 @@ test("worker IPC preserves a coded backend failure in durable Job state", async 
   }));
   const job = store.create({ ownerClientId: "a", tool: "task", repoRoot: root });
   scheduler.enqueue(job.jobId);
-  await eventually(() => store.get(job.jobId)?.status === "failed");
+  // Worker startup competes with other subprocess-heavy suites in the full test run. The
+  // assertion still requires the coded failure to reach durable state; only its scheduling
+  // allowance is wider than the generic in-process scheduler timeout.
+  await eventually(() => store.get(job.jobId)?.status === "failed", 10_000);
   assert.equal(store.get(job.jobId)?.errorCode, "CODEX_UNAVAILABLE");
 });
 

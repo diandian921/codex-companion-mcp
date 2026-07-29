@@ -4,11 +4,20 @@ export type LaunchAgentOptions = {
   projectRoot: string;
   stateRoot: string;
   workspaceRoot: string;
+  publicRoots: string[];
+  hostCodexHome: string;
   port: number;
+  resultTtlMs: number;
+  cancelGraceMs: number;
+  statusMaxWaitMs: number;
+  retentionIntervalMs: number;
+  supportedCodexVersion: string;
+  versionMode: "strict" | "warn";
   path: string;
 };
 
 export function renderLaunchAgent(options: LaunchAgentOptions): string {
+  const resultTtlDays = options.resultTtlMs / (24 * 60 * 60 * 1_000);
   const server = `${options.projectRoot}/dist/server/main.js`;
   const out = `${options.stateRoot}/logs/daemon.out.log`;
   const error = `${options.stateRoot}/logs/daemon.err.log`;
@@ -26,8 +35,16 @@ export function renderLaunchAgent(options: LaunchAgentOptions): string {
     <key>CODEX_COMPANION_PROJECT_ROOT</key><string>${xml(options.projectRoot)}</string>
     <key>CODEX_COMPANION_STATE_ROOT</key><string>${xml(options.stateRoot)}</string>
     <key>CODEX_COMPANION_WORKSPACE</key><string>${xml(options.workspaceRoot)}</string>
+    <key>CODEX_COMPANION_PUBLIC_ROOTS</key><string>${xml(options.publicRoots.join(","))}</string>
+    <key>CODEX_HOME</key><string>${xml(options.hostCodexHome)}</string>
     <key>CODEX_COMPANION_PORT</key><string>${options.port}</string>
     <key>CODEX_COMPANION_HOST</key><string>127.0.0.1</string>
+    <key>CODEX_COMPANION_RESULT_TTL_DAYS</key><string>${resultTtlDays}</string>
+    <key>CODEX_COMPANION_CANCEL_GRACE_MS</key><string>${options.cancelGraceMs}</string>
+    <key>CODEX_COMPANION_STATUS_MAX_WAIT_MS</key><string>${options.statusMaxWaitMs}</string>
+    <key>CODEX_COMPANION_RETENTION_INTERVAL_MS</key><string>${options.retentionIntervalMs}</string>
+    <key>CODEX_COMPANION_SUPPORTED_CODEX_VERSION</key><string>${xml(options.supportedCodexVersion)}</string>
+    <key>CODEX_COMPANION_CODEX_VERSION_MODE</key><string>${options.versionMode}</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>

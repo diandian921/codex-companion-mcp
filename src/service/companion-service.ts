@@ -11,12 +11,14 @@ import type { UploadStore } from "../transfer/upload-store.js";
 import { resolveHostTranscript } from "../transfer/transcript-policy.js";
 import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { unlink } from "node:fs/promises";
 import { rm } from "node:fs/promises";
 import { createReadStream, mkdirSync, writeFileSync } from "node:fs";
 import { ArtifactIntegrityError, type ArtifactStore } from "../artifacts/artifact-store.js";
 import { resolveRepositoryRoot } from "../policy/repository-root.js";
 import { CompanionError } from "../errors.js";
+import { workspaceFingerprint } from "../jobs/workspace-fingerprint.js";
 
 export type RecentJobSummary = {
   jobId: string;
@@ -181,7 +183,7 @@ export class CompanionService {
     const claimed = this.#store.claimStopGate({
       ownerClientId,
       sessionKey: input.sessionKey,
-      fingerprint: input.fingerprint,
+      fingerprint: stopGateFingerprint(repoRoot, input.fingerprint),
       repoRoot,
       input: { cwd, prompt: input.prompt, readOnly: true }
     });
@@ -504,4 +506,18 @@ function serializeArtifactPayload(job: JobRecord): string {
     ? job.partialResult === undefined ? undefined : { partialResult: job.partialResult }
     : job.result;
   return payload === undefined ? "" : JSON.stringify(payload);
+}
+
+function stopGateFingerprint(repoRoot: string, clientFingerprint: string): string {
+  try {
+    return createHash("sha256")
+      .update(clientFingerprint)
+      .update("\0")
+      .update(workspaceFingerprint(repoRoot))
+      .digest("hex");
+  } catch {
+    // Preserve Stop gate support for non-Git workspaces. The client fingerprint still
+    // invalidates the lease when the assistant response changes.
+    return clientFingerprint;
+  }
 }

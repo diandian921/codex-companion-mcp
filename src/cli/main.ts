@@ -83,7 +83,15 @@ function install(): void {
     projectRoot,
     stateRoot,
     workspaceRoot: config.hostRoot,
+    publicRoots: config.publicRoots,
+    hostCodexHome: config.hostCodexHome,
     port: config.port,
+    resultTtlMs: config.resultTtlMs,
+    cancelGraceMs: config.cancelGraceMs,
+    statusMaxWaitMs: config.statusMaxWaitMs,
+    retentionIntervalMs: config.retentionIntervalMs,
+    supportedCodexVersion: config.supportedCodexVersion,
+    versionMode: config.versionMode,
     path: `${nodeDir}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`
   });
   writeFileSync(plistPath, plist, { mode: 0o644 });

@@ -64,8 +64,17 @@ test("review returns quickly and status/result survive the original MCP call", a
   for (const target of ["uncommittedChanges", "baseBranch", "commit", "custom"]) {
     assert.match(reviewSchema, new RegExp(target));
   }
-  // The task tool description steers the autonomous flow: after a jobId, call status once to await.
-  assert.match(listed.find((tool) => tool.name === "task")?.description ?? "", /status/i);
+  // Job-producing tools must steer the autonomous flow through both lifecycle wait and
+  // terminal-body retrieval; status intentionally exposes metadata only.
+  for (const name of ["review", "task", "adversarial_review"]) {
+    const description = listed.find((tool) => tool.name === name)?.description ?? "";
+    assert.match(description, /call `status`/i);
+    assert.match(description, /call `result`/i);
+  }
+  assert.match(
+    listed.find((tool) => tool.name === "status")?.description ?? "",
+    /call `result`/i
+  );
 
   const submitted = await client.callTool({
     name: "review",
@@ -179,6 +188,84 @@ test("Stop gate MCP acquisition is atomic and available to review-only clients",
   await eventually(async () => service.status("reviewer", firstBody.job.jobId).status === "cancelled");
   await eventually(async () => service.status("reviewer", replacementBody.job.jobId).status === "completed");
   assert.equal(requests.length, 2);
+});
+
+test("Stop gate does not reuse a completed verdict after the repository changes", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-stop-gate-workspace-"));
+  const repo = path.join(root, "repo");
+  mkdirSync(repo);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q"], { cwd: repo });
+  writeFileSync(path.join(repo, "marker.txt"), "before\n");
+  execFileSync("git", ["add", "marker.txt"], { cwd: repo });
+  execFileSync(
+    "git",
+    ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "test: initial"],
+    { cwd: repo }
+  );
+
+  const backend: CodexBackend = {
+    async probe() {
+      return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" };
+    },
+    async review() { throw new Error("unused"); },
+    async task() { throw new Error("custom executor is used"); },
+    async transfer() { throw new Error("unused"); }
+  };
+  const store = new JobStore(path.join(root, "state", "jobs.sqlite3"));
+  let executions = 0;
+  const service = new CompanionService({
+    backend,
+    store,
+    policy: new WorkspacePolicy({ hostRoot: repo, clientRoots: ["/workspace"] }),
+    executor: async () => {
+      executions += 1;
+      return {
+        result: { finalMessage: "ALLOW: verified current workspace" },
+        threadId: `stop-gate-thread-${executions}`
+      };
+    }
+  });
+  const server = createCompanionMcpServer({
+    backend,
+    publicRoots: ["/workspace"],
+    service,
+    clientId: "reviewer",
+    capabilities: ["review"]
+  });
+  const client = new Client({ name: "stop-gate-workspace-client", version: "1.0.0" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  t.after(async () => {
+    await client.close();
+    await server.close();
+    await service.shutdown();
+    store.close();
+  });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+
+  const arguments_ = {
+    cwd: "/workspace",
+    sessionKey: "d".repeat(64),
+    fingerprint: "e".repeat(64),
+    prompt: "review the current repository"
+  };
+  const first = await client.callTool({ name: "stop_gate_acquire", arguments: arguments_ });
+  const firstBody = first.structuredContent as { job: { jobId: string }; reused: boolean };
+  await eventually(async () => service.status("reviewer", firstBody.job.jobId).status === "completed");
+
+  const unchanged = await client.callTool({ name: "stop_gate_acquire", arguments: arguments_ });
+  const unchangedBody = unchanged.structuredContent as { job: { jobId: string }; reused: boolean };
+  assert.equal(unchangedBody.reused, true);
+  assert.equal(unchangedBody.job.jobId, firstBody.job.jobId);
+
+  writeFileSync(path.join(repo, "marker.txt"), "after\n");
+  const changed = await client.callTool({ name: "stop_gate_acquire", arguments: arguments_ });
+  const changedBody = changed.structuredContent as { job: { jobId: string }; reused: boolean };
+  assert.equal(changedBody.reused, false);
+  assert.notEqual(changedBody.job.jobId, firstBody.job.jobId);
+  await eventually(async () => service.status("reviewer", changedBody.job.jobId).status === "completed");
+  assert.equal(executions, 2);
 });
 
 test("service re-enqueues persisted queued jobs but never re-runs interrupted jobs", async (t) => {

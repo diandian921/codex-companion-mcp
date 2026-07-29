@@ -16,6 +16,7 @@ Codex 登录凭据始终留在宿主机。容器只保存独立的 MCP client to
 - 每个活动 Job 使用独立 Worker 和独立 `codex app-server`，不会复用有 busy 限制的官方 broker。
 - runtime 使用独立 `CODEX_HOME`，只链接宿主 `auth.json`；宿主 Codex 插件、配置和下游 MCP 不会被容器间接继承。
 - Review 固定 `read-only`；Task 最多 `workspace-write`；approval policy 固定 `never`。
+- 当前公开生命周期是持久化 `jobId + status + result`；原生 MCP Tasks 只有兼容性探针和历史设计，尚未接入生产工具面。
 - Codex 版本兼容为「已验证版本集合」：`CODEX_COMPANION_SUPPORTED_CODEX_VERSION` 接受逗号分隔的多个版本。默认 `strict` 模式对集合外版本拒绝服务；设 `CODEX_COMPANION_CODEX_VERSION_MODE=warn` 可在手动验证后继续服务，`setup`/`/healthz` 会带上 `compatibilityWarning`。
 
 详细决策见[设计文档](docs/design/2026-07-15-codex-companion-mcp-design.md)、[实施计划](docs/plans/2026-07-15-codex-companion-mcp-implementation-plan.md)和[计划变更记录](docs/plan-changes.md)。
@@ -48,9 +49,11 @@ node dist/cli/main.js doctor
 - 创建 `~/.codex-companion` 状态目录；
 - 创建宿主 token `~/.config/codex-companion/token`；
 - 创建容器专用 token `~/.codex-companion/tokens/cc`；
+- 把安装时解析出的 daemon runtime、保留期、取消宽限、status 等待窗口、版本兼容和 workspace policy 配置固化到 plist；
 - 启动 daemon。
 
 若 `npm ci` 后出现 `Could not locate the bindings file`，说明企业 npm 源未提供当前 Node ABI 的预编译 `better-sqlite3`，执行上面的 `npm rebuild ... --build-from-source`。
+这些 daemon 配置发生变化后，需要重新执行 `npm run build` 和 `node dist/cli/main.js install`，让 LaunchAgent 使用新值。
 
 ### 配置 `cc` token
 
@@ -92,19 +95,19 @@ MCP 工具面还提供两个工具：
 - recovery-only 的 `recent_jobs(cwd?, states?, limit?)`：只在 Client 丢失 `jobId`（如断线）时用来找回自己的 Job，仅返回 `jobId/kind/status/createdAt/updatedAt` 和有限安全摘要，不含 prompt、源码或结果，也不会重跑任务；正常流程不使用它，取回 `jobId` 后照常走 `status/result/cancel`。
 - `export_result(jobId, path)`（需 `write` 能力）：把某个已完成 Job 的结果文本（或最后一段捕获到的 partial）直接落盘到 workspace 内的绝对路径，**不必为了写文件而重跑一遍 Codex**。路径受与 Task 相同的 workspace 策略约束。
 
-Job 默认快速返回 `jobId`。随后**调用一次** `status(jobId)` 即可等待完成：带 `progressToken` 时，`status` 会**阻塞到 Job 终态或等待窗口耗尽**（默认 120 秒，可用 `CODEX_COMPANION_STATUS_MAX_WAIT_MS` 覆盖），其间把 JobEvent 和静默心跳作为 MCP progress notification 流式推送，**不再一见到事件就返回**——因此一次调用通常覆盖整个 Job，避免模型反复轮询。仅当窗口耗尽而 Job 仍在运行时才会带非终态返回，此时再调一次即可；传 `waitMs:0` 可做一次非阻塞快照。心跳只续期 Client 的 inactivity timeout，不突破等待窗口上限。daemon 重启时，排队 Job 继续调度；正在运行的 Job 标为 `interrupted`，不会自动重跑写操作。
+Job 默认快速返回 `jobId`。随后**调用一次** `status(jobId)` 即可等待完成：带 `progressToken` 时，`status` 会**阻塞到 Job 终态或等待窗口耗尽**（默认 120 秒，可用 `CODEX_COMPANION_STATUS_MAX_WAIT_MS` 覆盖），其间把 JobEvent 和静默心跳作为 MCP progress notification 流式推送，**不再一见到事件就返回**——因此一次调用通常覆盖整个 Job，避免模型反复轮询。仅当窗口耗尽而 Job 仍在运行时才会带非终态返回，此时再调一次即可；传 `waitMs:0` 可做一次非阻塞快照。Job 进入终态且 `resultAvailable=true` 后，再调用 `result(jobId)` 获取正文；`status` 本身永远不携带结果正文。心跳只续期 Client 的 inactivity timeout，不突破等待窗口上限。daemon 重启时，排队 Job 继续调度；正在运行的 Job 标为 `interrupted`，不会自动重跑写操作。
 
 **结果不会因为收尾崩溃而丢失**：worker 用带回调的 IPC 发送最终结果，确认 flush 后才断开（大结果不再被静默丢弃）；同时把最后一条完整 assistant 消息持续写入 Job 的有界 `partialResult` 列，因此即使 Job 在 finalize 阶段被杀，`result` 仍能交出最后一段完整文本。`status` 只通过 `resultAvailable` 告知结果是否可取，不再把正文混进生命周期响应。
 
 超过响应阈值的结果会物化为 owner-bound artifact，返回 `size` 与 `sha256`；客户端按块读取。artifact 使用私有临时文件、`fsync` 和原子 rename 写入，首次读取校验长度与 SHA-256；丢失或损坏时，只要 SQLite 中的原始结果尚未过期，daemon 会自动重建。
 
-> 说明：默认路径是"零人工"的——你说一句,模型自己 `task` → `status` 阻塞等 → 汇报,中间无需你介入,代价是等待期间会话被占。想在等待期间同时腾出会话,需要客户端支持 MCP 原生 Tasks(见 `scripts/probe-mcp-tasks.mjs` 探针);当前 Claude Code 尚不支持,这个客户端上"零人工"与"会话不占"无法同时满足。
+> 说明：默认路径是"零人工"的——你说一句，模型自己 `task` → `status` 阻塞等待 → `result` → 汇报，中间无需你介入，代价是等待期间会话被占。想在等待期间同时腾出会话，需要客户端支持 MCP 原生 Tasks（见 `scripts/probe-mcp-tasks.mjs` 探针）；当前服务端尚未把生产工具映射为原生 Tasks，Claude Code 也不会主动发送 task-augmented 调用。
 
 **readOnly 与 resume 语义**：Review 固定只读；Task 通过 `readOnly` 控制（默认可写 `workspace-write`）。`resume` **不提权**——续接一个只读 thread 时若显式传 `readOnly:false`，会立即以 `FORBIDDEN` 快速失败并提示改用新 Task 或 `export_result`，不会静默降级白跑一轮。要写产物请开新 Task 显式 `readOnly:false`，或用 `export_result` 保存已有结果。
 
 同一 repo 和同一 Codex thread 都有互斥锁；全局最多两个活动 Worker、每 client 默认一个。取消/关停的 SIGTERM→SIGKILL 宽限期可用 `CODEX_COMPANION_CANCEL_GRACE_MS`（默认 3 秒）覆盖。
 
-connector（`claude-plugin/scripts/connector.mjs`）增量转发 SSE，逐条 `data` 事件立即写回 stdio，不缓存完整历史；三种超时相互独立、可用环境变量覆盖：连接/首字节 `CODEX_COMPANION_CONNECT_TIMEOUT_MS`（默认 5 秒）、请求 inactivity `CODEX_COMPANION_INACTIVITY_TIMEOUT_MS`（默认 60 秒，被每个 SSE 分片或心跳续期）、工具总执行 `CODEX_COMPANION_TOTAL_TIMEOUT_MS`（默认 30 分钟，心跳不能突破）。为避免 Bearer token 被错误配置发送到外部地址，`CODEX_COMPANION_URL` 只接受 `127.0.0.1`、`localhost` 或 `host.docker.internal` 的 HTTP `/mcp` 地址。Client 侧的 MCP timeout 需显式设为大于典型 Codex 任务耗时。
+connector（`claude-plugin/scripts/connector.mjs`）增量转发 SSE，逐条 `data` 事件立即写回 stdio，不缓存完整历史；三种超时相互独立、可用环境变量覆盖：连接/首字节 `CODEX_COMPANION_CONNECT_TIMEOUT_MS`（默认 5 秒）、请求 inactivity `CODEX_COMPANION_INACTIVITY_TIMEOUT_MS`（默认 60 秒，被每个 SSE 分片或心跳续期）、工具总执行 `CODEX_COMPANION_TOTAL_TIMEOUT_MS`（默认 30 分钟，心跳不能突破）。为避免 Bearer token 被错误配置发送到外部地址，connector、transcript upload 和 Stop gate 共用同一个 URL 策略：`CODEX_COMPANION_URL` 只接受 `127.0.0.1`、`localhost` 或 `host.docker.internal` 的 HTTP `/mcp` 地址。Client 侧的 MCP timeout 需显式设为大于典型 Codex 任务耗时。
 
 ## Stop review gate
 
@@ -123,7 +126,7 @@ Stop Hook 已安装但默认关闭；默认状态不会发起 MCP/Codex 请求�
 }
 ```
 
-仅在 `task/resume/status/result/cancel` 和真实 E2E 均通过后启用。Hook 检查 `stop_hook_active` 和环境递归标志；同一 client/session/fingerprint 的 gate 由 daemon 在 SQLite 事务中原子创建或复用，fingerprint 变化时取消被替代的活动 Job 并创建新 Job，避免旧 verdict 或旧任务占用并发槽。Hook 本地不保存锁文件，因此进程被 `SIGKILL` 后不会永久抑制后续 gate。daemon/Codex 不可用时只提示并允许退出。把 session ID 加入 `disabledSessions` 可单独关闭。
+仅在 `task/resume/status/result/cancel` 和真实 E2E 均通过后启用。Hook 检查 `stop_hook_active` 和环境递归标志；daemon 会把 client/session/回复指纹与当前 Git 工作区指纹组合，同一组合的 gate 在 SQLite 事务中原子创建或复用，回复或仓库状态变化时取消被替代的活动 Job 并创建新 Job，避免复用旧 verdict。Hook 本地不保存锁文件，因此进程被 `SIGKILL` 后不会永久抑制后续 gate。daemon/Codex 不可用时只提示并允许退出。把 session ID 加入 `disabledSessions` 可单独关闭。
 
 ## 运维
 

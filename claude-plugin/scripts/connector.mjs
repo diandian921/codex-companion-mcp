@@ -3,8 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 
+import { localGatewayUrl } from "./local-gateway-url.mjs";
+
 const inContainer = fs.existsSync("/.dockerenv");
-const url = gatewayUrl(process.env.CODEX_COMPANION_URL ??
+const url = localGatewayUrl(process.env.CODEX_COMPANION_URL ??
   (inContainer ? "http://host.docker.internal:47831/mcp" : "http://127.0.0.1:47831/mcp"));
 const tokenFile = process.env.CODEX_COMPANION_TOKEN_FILE ??
   path.join(os.homedir(), ".config", "codex-companion", "token");
@@ -168,29 +170,4 @@ function positiveIntegerEnv(key, fallback, minimum, maximum) {
     throw new Error(`${key} must be an integer between ${minimum} and ${maximum}.`);
   }
   return value;
-}
-
-function gatewayUrl(raw) {
-  let parsed;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    throw new Error("CODEX_COMPANION_URL must be a valid local gateway URL.");
-  }
-  const allowedHosts = new Set(["127.0.0.1", "localhost", "host.docker.internal"]);
-  if (
-    parsed.protocol !== "http:" ||
-    !allowedHosts.has(parsed.hostname) ||
-    parsed.pathname !== "/mcp" ||
-    parsed.username ||
-    parsed.password ||
-    parsed.search ||
-    parsed.hash
-  ) {
-    throw new Error(
-      "CODEX_COMPANION_URL must be http://127.0.0.1[:port]/mcp, " +
-      "http://localhost[:port]/mcp, or http://host.docker.internal[:port]/mcp."
-    );
-  }
-  return parsed.href;
 }

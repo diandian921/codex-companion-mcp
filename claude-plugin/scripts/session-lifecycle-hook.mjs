@@ -1,11 +1,16 @@
 import fs from "node:fs";
 
+import { localGatewayUrl } from "./local-gateway-url.mjs";
+
 if (process.argv[2] === "SessionStart") {
   const inContainer = fs.existsSync("/.dockerenv");
-  const base = process.env.CODEX_COMPANION_URL ??
-    (inContainer ? "http://host.docker.internal:47831/mcp" : "http://127.0.0.1:47831/mcp");
   try {
-    const response = await fetch(new URL("/healthz", base), {
+    const healthUrl = localGatewayUrl(
+      process.env.CODEX_COMPANION_URL ??
+        (inContainer ? "http://host.docker.internal:47831/mcp" : "http://127.0.0.1:47831/mcp"),
+      "/healthz"
+    );
+    const response = await fetch(healthUrl, {
       signal: AbortSignal.timeout(2_000)
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);

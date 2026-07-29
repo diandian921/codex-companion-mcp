@@ -192,7 +192,9 @@ function registerJobTools(
       description:
         "Start a native, read-only Codex review; returns a durable jobId immediately. To deliver " +
         "the result yourself with no further user action, call `status` once with this jobId — it " +
-        "blocks and streams progress until the review finishes — then report it. Do not poll repeatedly.",
+        "blocks and streams progress until the review finishes. When status is terminal and " +
+        "resultAvailable is true, call `result` with the same jobId and report that body. Do not " +
+        "poll repeatedly or claim that status contains the result.",
       inputSchema: {
         cwd: z.string(),
         target: z.discriminatedUnion("type", [
@@ -223,10 +225,12 @@ function registerJobTools(
     "status",
     {
       description:
-        "Wait for an owned Codex job and return its state. With a progress-capable client this call " +
+        "Wait for an owned Codex job and return lifecycle state only, never the result body. With a " +
+        "progress-capable client this call " +
         "BLOCKS until the job finishes or the wait window elapses (default ~2 min), streaming progress " +
-        "meanwhile — so call it ONCE after starting a job and read the result; do not poll it in a tight " +
+        "meanwhile — so call it ONCE after starting a job; do not poll it in a tight " +
         "loop. It only returns early while still running if the wait window elapsed; call again then. " +
+        "When it returns a terminal state with resultAvailable true, call `result` with the same jobId. " +
         "Pass waitMs:0 for a single non-blocking check.",
       inputSchema: {
         jobId: z.string().uuid(),
@@ -293,7 +297,8 @@ function registerJobTools(
         "Start a Codex implementation/investigation job (writes limited to the configured workspace); " +
         "returns a durable jobId immediately. To finish the work with no further user action, then " +
         "call `status` once with this jobId — it blocks and streams progress until the job completes " +
-        "— and report the result. Do not poll repeatedly.",
+        "— then call `result` with the same jobId when status is terminal and resultAvailable is true. " +
+        "Report the result body, not the status metadata. Do not poll repeatedly.",
       inputSchema: {
         cwd: z.string(),
         prompt: z.string().min(1),
@@ -318,7 +323,8 @@ function registerJobTools(
       description:
         "Start a strict read-only adversarial Codex review with optional focus; returns a durable " +
         "jobId immediately. To deliver the findings with no further user action, call `status` once " +
-        "with this jobId — it blocks and streams progress until it finishes — then report them.",
+        "with this jobId — it blocks and streams progress until it finishes — then call `result` " +
+        "with the same jobId and report those findings.",
       inputSchema: { cwd: z.string(), focus: z.string().optional(), model: z.string().optional() },
       outputSchema: jobStatusShape,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false }

@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { localGatewayUrl } from "./local-gateway-url.mjs";
+
 const TERMINAL = new Set(["completed", "failed", "cancelled", "interrupted"]);
 const MAX_WAIT_MS = 14 * 60 * 1_000;
 const configRoot = path.join(os.homedir(), ".config", "codex-companion");
@@ -71,8 +73,8 @@ async function runGate() {
 
 async function callTool(name, args) {
   const inContainer = fs.existsSync("/.dockerenv");
-  const url = process.env.CODEX_COMPANION_URL ??
-    (inContainer ? "http://host.docker.internal:47831/mcp" : "http://127.0.0.1:47831/mcp");
+  const url = localGatewayUrl(process.env.CODEX_COMPANION_URL ??
+    (inContainer ? "http://host.docker.internal:47831/mcp" : "http://127.0.0.1:47831/mcp"));
   const tokenFile = process.env.CODEX_COMPANION_TOKEN_FILE ?? path.join(configRoot, "token");
   const token = fs.readFileSync(tokenFile, "utf8").trim();
   if (!token) throw new Error("client token is empty");

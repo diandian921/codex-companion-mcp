@@ -22,6 +22,26 @@ test("thin Claude commands route only through Codex MCP tools", () => {
   }
 });
 
+test("task and status commands fetch a terminal Job result before reporting it", () => {
+  for (const name of ["task.md", "status.md"]) {
+    const content = readFileSync(
+      path.join(process.cwd(), "claude-plugin", "commands", name),
+      "utf8"
+    );
+    const allowedTools = content.match(/^allowed-tools:\s*(.+)$/m)?.[1] ?? "";
+    assert.match(
+      allowedTools,
+      /mcp__codex__result/,
+      `${name} must be permitted to fetch the terminal result`
+    );
+    assert.match(
+      content,
+      /call `mcp__codex__result`/i,
+      `${name} must explicitly fetch the result before reporting`
+    );
+  }
+});
+
 test("plugin connector reads a token file and never prints the token", () => {
   const content = readFileSync(
     path.join(process.cwd(), "claude-plugin", "scripts", "connector.mjs"),
@@ -54,12 +74,69 @@ test("plugin connector rejects invalid timeout and SSE limit configuration at st
     const result = spawnSync(process.execPath, [path.join(process.cwd(), "claude-plugin", "scripts", "connector.mjs")], {
       input: "",
       encoding: "utf8",
-      timeout: 2_000,
+      timeout: 5_000,
       env: { ...process.env, CODEX_COMPANION_TOKEN_FILE: tokenFile, [key]: value }
     });
     assert.notEqual(result.status, 0, `${key}=${value} must fail`);
     assert.match(result.stderr, new RegExp(key));
   }
+});
+
+test("every token-bearing plugin script rejects a non-local gateway URL", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-local-url-policy-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const configRoot = path.join(root, ".config", "codex-companion");
+  mkdirSync(configRoot, { recursive: true });
+  const tokenFile = path.join(configRoot, "token");
+  writeFileSync(tokenFile, "not-a-real-token\n", { mode: 0o600 });
+  const transcript = path.join(root, "session.jsonl");
+  writeFileSync(
+    transcript,
+    `${JSON.stringify({ type: "user", sessionId: "11111111-1111-4111-8111-111111111111" })}\n`
+  );
+  const invalidUrl = "https://127.0.0.1:1/mcp";
+  const env = {
+    ...process.env,
+    HOME: root,
+    CODEX_COMPANION_URL: invalidUrl,
+    CODEX_COMPANION_TOKEN_FILE: tokenFile
+  };
+
+  const upload = spawnSync(
+    process.execPath,
+    [path.join(process.cwd(), "claude-plugin", "scripts", "upload-transcript.mjs"), transcript],
+    { encoding: "utf8", timeout: 5_000, env }
+  );
+  assert.notEqual(upload.status, 0);
+  assert.match(upload.stderr, /CODEX_COMPANION_URL/);
+
+  writeFileSync(path.join(configRoot, "config.json"), JSON.stringify({ stopGateEnabled: true }));
+  const stopGate = spawnSync(
+    process.execPath,
+    [path.join(process.cwd(), "claude-plugin", "scripts", "stop-review-gate-hook.mjs")],
+    {
+      input: JSON.stringify({ session_id: "local-url-policy", cwd: process.cwd() }),
+      encoding: "utf8",
+      timeout: 5_000,
+      env
+    }
+  );
+  assert.equal(stopGate.status, 0);
+  assert.match(stopGate.stderr, /CODEX_COMPANION_URL/);
+});
+
+test("SessionStart fails open when the gateway URL is invalid", () => {
+  const hook = spawnSync(
+    process.execPath,
+    [path.join(process.cwd(), "claude-plugin", "scripts", "session-lifecycle-hook.mjs"), "SessionStart"],
+    {
+      encoding: "utf8",
+      timeout: 5_000,
+      env: { ...process.env, CODEX_COMPANION_URL: "https://127.0.0.1:1/mcp" }
+    }
+  );
+  assert.equal(hook.status, 0);
+  assert.match(hook.stderr, /Codex Companion is unavailable/);
 });
 
 test("plugin connector returns a correlated JSON-RPC error when the daemon is unreachable", (t) => {
@@ -71,7 +148,7 @@ test("plugin connector returns a correlated JSON-RPC error when the daemon is un
   const result = spawnSync(process.execPath, [connector], {
     input: `${JSON.stringify({ jsonrpc: "2.0", id: 7, method: "initialize", params: {} })}\n`,
     encoding: "utf8",
-    timeout: 2_000,
+    timeout: 5_000,
     env: {
       ...process.env,
       CODEX_COMPANION_URL: "http://127.0.0.1:1/mcp",
@@ -93,10 +170,13 @@ test("plugin connector lets status long-poll exceed the base connection timeout"
   writeFileSync(tokenFile, "not-a-real-token\n", { mode: 0o600 });
   const server = createServer((request, response) => {
     request.resume();
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write(": response headers and first-byte heartbeat\n\n");
     setTimeout(() => {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ jsonrpc: "2.0", id: 8, result: { ok: true } }));
-    }, 150);
+      response.end(
+        `data: ${JSON.stringify({ jsonrpc: "2.0", id: 8, result: { ok: true } })}\n\n`
+      );
+    }, 1_500);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
@@ -107,7 +187,7 @@ test("plugin connector lets status long-poll exceed the base connection timeout"
       ...process.env,
       CODEX_COMPANION_URL: `http://127.0.0.1:${address.port}/mcp`,
       CODEX_COMPANION_TOKEN_FILE: tokenFile,
-      CODEX_COMPANION_CONNECT_TIMEOUT_MS: "50"
+      CODEX_COMPANION_CONNECT_TIMEOUT_MS: "1000"
     },
     stdio: ["pipe", "pipe", "pipe"]
   });
@@ -115,11 +195,18 @@ test("plugin connector lets status long-poll exceed the base connection timeout"
   connector.stdout.on("data", (chunk) => stdout.push(chunk));
   connector.stdin.end(`${JSON.stringify({
     jsonrpc: "2.0", id: 8, method: "tools/call",
-    params: { name: "status", arguments: { jobId: "00000000-0000-4000-8000-000000000000", waitMs: 300 } }
+    params: { name: "status", arguments: { jobId: "00000000-0000-4000-8000-000000000000", waitMs: 2_000 } }
   })}\n`);
   const code = await new Promise<number | null>((resolve) => connector.once("exit", resolve));
   assert.equal(code, 0);
-  assert.equal(JSON.parse(Buffer.concat(stdout).toString("utf8").trim()).id, 8);
+  const response = JSON.parse(Buffer.concat(stdout).toString("utf8").trim()) as {
+    id: number;
+    result?: { ok?: boolean };
+    error?: unknown;
+  };
+  assert.equal(response.id, 8);
+  assert.equal(response.error, undefined);
+  assert.equal(response.result?.ok, true);
 });
 
 test("Stop gate is installed default-off and bypasses recursive hook invocations", (t) => {
