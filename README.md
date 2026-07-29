@@ -1,39 +1,91 @@
 # Codex Companion MCP
 
-在 macOS 宿主机运行一个受约束的 MCP 网关，让宿主 Claude Code、OrbStack 容器中的 Claude Code/OpenCode 等可信本地客户端复用同一套 Codex CLI、登录态和 `/Users/your-user/workspace` 代码目录。
+在 macOS 宿主机运行一个受约束的 MCP 网关，让宿主或容器中的 Claude Code、OpenCode
+等可信本地客户端安全复用宿主的 Codex CLI、ChatGPT 登录态和代码工作区。
 
-Codex 登录凭据始终留在宿主机。容器只保存独立的 MCP client token，不安装 Codex、不挂载 `~/.codex`，也不能把工作目录逃逸到 workspace 外。
+容器只保存独立的 MCP client token：
 
-## 架构
+- 不安装 Codex；
+- 不挂载宿主 `~/.codex`；
+- 不接触 OpenAI API Key、Codex 登录凭据或 Claude OAuth；
+- 不能访问配置工作区之外的路径；
+- Review 始终只读，写任务最多使用 `workspace-write`。
+
+> 当前版本：`0.1.0`。已验证基线与真实 E2E 证据见
+> [docs/verification.md](docs/verification.md)。
+
+## 它解决什么问题
+
+直接把宿主 `~/.codex`、浏览器登录态或完整 HOME 挂进容器，权限边界很难控制。
+Codex Companion 把这条链路拆成两个身份：
+
+1. 宿主 daemon 独占 Codex 登录凭据，并负责启动受沙箱限制的 Codex Worker。
+2. 每个本地客户端只持有自己的 MCP token，由 daemon 约束能力、并发数和允许根目录。
+
+```mermaid
+flowchart LR
+  subgraph Clients["可信本地客户端"]
+    HostClaude["宿主 Claude Code"]
+    ContainerClaude["容器 Claude Code / OpenCode<br/>仅保存 MCP client token"]
+  end
+
+  subgraph Host["macOS 宿主机"]
+    Gateway["Codex Companion MCP<br/>127.0.0.1:47831"]
+    Store["SQLite WAL<br/>Client / Job / Result"]
+    Worker["独立 Worker<br/>read-only 或 workspace-write"]
+    Codex["codex app-server"]
+    Auth["宿主 ~/.codex/auth.json"]
+    Workspace["允许的 workspace"]
+  end
+
+  HostClaude -->|"Bearer token"| Gateway
+  ContainerClaude -->|"host.docker.internal + Bearer token"| Gateway
+  Gateway --> Store
+  Gateway --> Worker
+  Worker --> Codex
+  Codex -. "仅由宿主进程使用" .-> Auth
+  Worker --> Workspace
+```
+
+## 核心行为
 
 - LaunchAgent 常驻 `127.0.0.1:47831`。
 - 宿主客户端访问 `http://127.0.0.1:47831/mcp`。
-- OrbStack 容器访问 `http://host.docker.internal:47831/mcp`。
-- MCP 请求通过 Bearer token 鉴权；client 元数据、Job、事件和结果存入 SQLite WAL。
-- MCP 公开 Job DTO 只包含生命周期元数据；prompt、宿主路径、worker PID、持久化输入和结果正文不会随 `review/task/status/cancel` 响应回传。终态正文只通过 `result` 获取。
-- Job 输入、结果、partial、错误详情、事件和 artifact 共用结果 TTL（默认 7 天）；daemon 启动后立即并按小时持续清理，不依赖重启。
-- readiness 使用 singleflight 与分级 TTL（ready 60 秒、失败 5 秒）；`setup` 强制刷新，Job 后端不可用时立即失效缓存，因此宿主重新登录后不必重启 daemon。
-- 每个活动 Job 使用独立 Worker 和独立 `codex app-server`，不会复用有 busy 限制的官方 broker。
-- runtime 使用独立 `CODEX_HOME`，只链接宿主 `auth.json`；宿主 Codex 插件、配置和下游 MCP 不会被容器间接继承。
-- Review 固定 `read-only`；Task 最多 `workspace-write`；approval policy 固定 `never`。
-- 当前公开生命周期是持久化 `jobId + status + result`；原生 MCP Tasks 只有兼容性探针和历史设计，尚未接入生产工具面。
-- Codex 版本兼容为「已验证版本集合」：`CODEX_COMPANION_SUPPORTED_CODEX_VERSION` 接受逗号分隔的多个版本。默认 `strict` 模式对集合外版本拒绝服务；设 `CODEX_COMPANION_CODEX_VERSION_MODE=warn` 可在手动验证后继续服务，`setup`/`/healthz` 会带上 `compatibilityWarning`。
+- OrbStack/Docker 容器访问 `http://host.docker.internal:47831/mcp`。
+- 每个活动 Job 使用独立 Worker 和独立 `codex app-server`。
+- runtime 使用隔离的 `CODEX_HOME`，只链接宿主 `auth.json`，不会继承宿主插件或下游 MCP。
+- Job、thread、result、artifact 和 cancel 都校验 client ownership。
+- 输入、结果、事件和 artifact 默认保留 7 天，并由常驻 retention 任务持续清理。
+- daemon 重启后继续排队 Job；中断的运行中 Job 标记为 `interrupted`，不会自动重跑写操作。
+- 公开生命周期为持久化 `jobId → status → result`。原生 MCP Tasks 尚未接入生产工具面。
 
-详细决策见[设计文档](docs/design/2026-07-15-codex-companion-mcp-design.md)、[实施计划](docs/plans/2026-07-15-codex-companion-mcp-implementation-plan.md)和[计划变更记录](docs/plan-changes.md)。
+一次自动任务的正常流程是：
+
+```text
+task/review → jobId → status（阻塞并推送进度）→ result → 汇报
+```
+
+`status` 只返回生命周期元数据。终态且 `resultAvailable=true` 后，必须调用 `result`
+获取正文。
 
 ## 前置条件
 
-- macOS、Node.js 22+、npm。
-- 宿主已安装并登录 `codex`；当前验证基线为 Codex CLI 0.144.1。
-- OrbStack/Docker 中已有 `cc` 容器，并将宿主 `/Users/your-user/workspace` 读写挂载为 `/workspace`。
-- Claude Code 2.1.207 或兼容版本。
+- macOS。
+- Node.js 22+ 和 npm。
+- 宿主已经安装并登录 `codex`。
+- 当前默认严格验证 Codex CLI `0.144.1`。
+- 如需容器访问，容器必须能通过 `host.docker.internal` 访问宿主，并把宿主工作区挂载到
+  `/workspace` 或其他明确的绝对路径。
+- 容器内已安装 Claude Code；下面示例的容器名为 `cc`，用户 HOME 为
+  `/home/claude`。
 
-## 安装
+## 快速安装
 
-在正式工程目录执行：
+### 1. 构建并安装宿主 daemon
+
+在仓库根目录执行：
 
 ```bash
-cd /Users/your-user/workspace/codex-companion-mcp
 npm ci
 npm rebuild better-sqlite3 --build-from-source
 npm run typecheck
@@ -45,19 +97,21 @@ node dist/cli/main.js doctor
 
 `install` 会：
 
-- 写入 `~/Library/LaunchAgents/com.local.codex-companion-mcp.plist`；
+- 写入并加载
+  `~/Library/LaunchAgents/com.local.codex-companion-mcp.plist`；
 - 创建 `~/.codex-companion` 状态目录；
 - 创建宿主 token `~/.config/codex-companion/token`；
-- 创建容器专用 token `~/.codex-companion/tokens/cc`；
-- 把安装时解析出的 daemon runtime、保留期、取消宽限、status 等待窗口、版本兼容和 workspace policy 配置固化到 plist；
-- 启动 daemon。
+- 创建容器客户端 `cc` 的 token
+  `~/.codex-companion/tokens/cc`；
+- 把 daemon 的 runtime、保留期、取消宽限、status 等待窗口、版本兼容和 workspace
+  policy 固化到 LaunchAgent。
 
-若 `npm ci` 后出现 `Could not locate the bindings file`，说明企业 npm 源未提供当前 Node ABI 的预编译 `better-sqlite3`，执行上面的 `npm rebuild ... --build-from-source`。
-这些 daemon 配置发生变化后，需要重新执行 `npm run build` 和 `node dist/cli/main.js install`，让 LaunchAgent 使用新值。
+若 `npm ci` 后出现 `Could not locate the bindings file`，说明当前 npm 源没有提供匹配
+Node ABI 的 `better-sqlite3` 预编译产物，执行上面的 native rebuild。
 
-### 配置 `cc` token
+### 2. 把 `cc` token 安全写入容器
 
-不要把 token 写进 shell 参数或日志。通过 stdin 让容器用户自己创建 `0600` 文件：
+不要把 token 内容放进命令参数、剪贴板记录或日志。通过 stdin 写入：
 
 ```bash
 docker exec cc mkdir -p /home/claude/.config/codex-companion
@@ -65,59 +119,130 @@ docker exec -i cc sh -lc 'umask 077; dd of=/home/claude/.config/codex-companion/
 docker exec cc stat -c '%U:%G %a %n' /home/claude/.config/codex-companion/token
 ```
 
-期望 owner 为 `claude:claude`、权限为 `600`。
+期望输出中的 owner 为 `claude:claude`，权限为 `600`。
 
-### 安装 Claude 薄插件
+这个 token 只是 Codex Companion 的本地 Bearer token，不是 OpenAI API Key、Codex
+登录凭据或 Claude 登录凭据。daemon 数据库只保存它的 SHA-256 哈希。
 
-工程根目录自带本地 marketplace：
+### 3. 安装容器内 Claude 插件
+
+先确定仓库在容器中的真实路径。它等于宿主工作区根目录下的相对路径：
 
 ```bash
-docker exec cc /home/claude/.npm-global/bin/claude plugin marketplace add /workspace/codex-companion-mcp --scope user
+# 示例：
+# 宿主 /Users/me/workspace/myworkspace/codex-companion-mcp
+# 挂载 /Users/me/workspace -> /workspace
+CONTAINER_PROJECT=/workspace/myworkspace/codex-companion-mcp
+
+docker exec cc test -f "$CONTAINER_PROJECT/.claude-plugin/marketplace.json"
+docker exec cc /home/claude/.npm-global/bin/claude plugin validate "$CONTAINER_PROJECT"
+docker exec cc /home/claude/.npm-global/bin/claude plugin marketplace add "$CONTAINER_PROJECT" --scope user
 docker exec cc /home/claude/.npm-global/bin/claude plugin install codex-mcp@codex-companion-local --scope user
 docker exec cc /home/claude/.npm-global/bin/claude plugin details codex-mcp@codex-companion-local
 ```
 
-插件名为 `codex-mcp`，不会覆盖官方 `codex@openai-codex` 插件。共享 `~/.claude/plugins` 的宿主和容器能看到同一个插件，各自读取自己 home 下的 MCP token。
+如果 marketplace 已经注册，不要重复 `add`，改用：
 
-## 使用
+```bash
+docker exec cc /home/claude/.npm-global/bin/claude plugin marketplace update codex-companion-local
+```
 
-Claude Code 中提供：
+插件名为 `codex-mcp`，不会覆盖官方 `codex@openai-codex` 插件。安装或更新后需要新开
+一个 Claude Code 会话；已有会话不会热加载插件。
 
-- `/codex-mcp:setup`：检查 daemon、Codex 版本/登录态、允许根和能力。
-- `/codex-mcp:review`：原生只读 review。
-- `/codex-mcp:adversarial-review`：只读对抗审查。
-- `/codex-mcp:task` 或 `/codex-mcp:rescue`：工作区内写任务。
-- `/codex-mcp:status`、`/codex-mcp:result`、`/codex-mcp:cancel`：后台 Job 生命周期。
-- `/codex-mcp:artifact`：分块读取超大结果。
-- `/codex-mcp:transfer`：把当前 Claude transcript 导入可继续的 Codex thread。
+### 4. 验证
 
-MCP 工具面还提供两个工具：
-- recovery-only 的 `recent_jobs(cwd?, states?, limit?)`：只在 Client 丢失 `jobId`（如断线）时用来找回自己的 Job，仅返回 `jobId/kind/status/createdAt/updatedAt` 和有限安全摘要，不含 prompt、源码或结果，也不会重跑任务；正常流程不使用它，取回 `jobId` 后照常走 `status/result/cancel`。
-- `export_result(jobId, path)`（需 `write` 能力）：把某个已完成 Job 的结果文本（或最后一段捕获到的 partial）直接落盘到 workspace 内的绝对路径，**不必为了写文件而重跑一遍 Codex**。路径受与 Task 相同的 workspace 策略约束。
+```bash
+docker exec cc /home/claude/.npm-global/bin/claude plugin list
+docker exec cc node -e 'fetch("http://host.docker.internal:47831/healthz").then(async r => console.log(r.status, await r.text()))'
+```
 
-Job 默认快速返回 `jobId`。随后**调用一次** `status(jobId)` 即可等待完成：带 `progressToken` 时，`status` 会**阻塞到 Job 终态或等待窗口耗尽**（默认 120 秒，可用 `CODEX_COMPANION_STATUS_MAX_WAIT_MS` 覆盖），其间把 JobEvent 和静默心跳作为 MCP progress notification 流式推送，**不再一见到事件就返回**——因此一次调用通常覆盖整个 Job，避免模型反复轮询。仅当窗口耗尽而 Job 仍在运行时才会带非终态返回，此时再调一次即可；传 `waitMs:0` 可做一次非阻塞快照。Job 进入终态且 `resultAvailable=true` 后，再调用 `result(jobId)` 获取正文；`status` 本身永远不携带结果正文。心跳只续期 Client 的 inactivity timeout，不突破等待窗口上限。daemon 重启时，排队 Job 继续调度；正在运行的 Job 标为 `interrupted`，不会自动重跑写操作。
+Claude Code 新会话中运行：
 
-**结果不会因为收尾崩溃而丢失**：worker 用带回调的 IPC 发送最终结果，确认 flush 后才断开（大结果不再被静默丢弃）；同时把最后一条完整 assistant 消息持续写入 Job 的有界 `partialResult` 列，因此即使 Job 在 finalize 阶段被杀，`result` 仍能交出最后一段完整文本。`status` 只通过 `resultAvailable` 告知结果是否可取，不再把正文混进生命周期响应。
+```text
+/codex-mcp:setup
+```
 
-超过响应阈值的结果会物化为 owner-bound artifact，返回 `size` 与 `sha256`；客户端按块读取。artifact 使用私有临时文件、`fsync` 和原子 rename 写入，首次读取校验长度与 SHA-256；丢失或损坏时，只要 SQLite 中的原始结果尚未过期，daemon 会自动重建。
+## Claude 命令
 
-> 说明：默认路径是"零人工"的——你说一句，模型自己 `task` → `status` 阻塞等待 → `result` → 汇报，中间无需你介入，代价是等待期间会话被占。想在等待期间同时腾出会话，需要客户端支持 MCP 原生 Tasks（见 `scripts/probe-mcp-tasks.mjs` 探针）；当前服务端尚未把生产工具映射为原生 Tasks，Claude Code 也不会主动发送 task-augmented 调用。
+| 命令 | 用途 | 权限 |
+|---|---|---|
+| `/codex-mcp:setup` | 检查 daemon、Codex 登录态、版本、允许根和能力 | 只读 |
+| `/codex-mcp:review` | Codex 代码审查 | 固定 `read-only` |
+| `/codex-mcp:adversarial-review` | 对实现、权衡和隐藏假设做对抗审查 | 固定 `read-only` |
+| `/codex-mcp:task` | 调查、修复或实现任务 | 最多 `workspace-write` |
+| `/codex-mcp:rescue` | 把复杂问题交给 Codex 继续处理 | 最多 `workspace-write` |
+| `/codex-mcp:status` | 等待 Job，流式接收事件与心跳 | 只读 |
+| `/codex-mcp:result` | 获取终态结果正文 | 只读、owner-bound |
+| `/codex-mcp:artifact` | 分块读取超大结果 | 只读、owner-bound |
+| `/codex-mcp:cancel` | 取消排队或运行中的 Job | owner-bound |
+| `/codex-mcp:transfer` | 把 Claude transcript 导入可续接的 Codex thread | 受控上传 |
 
-**readOnly 与 resume 语义**：Review 固定只读；Task 通过 `readOnly` 控制（默认可写 `workspace-write`）。`resume` **不提权**——续接一个只读 thread 时若显式传 `readOnly:false`，会立即以 `FORBIDDEN` 快速失败并提示改用新 Task 或 `export_result`，不会静默降级白跑一轮。要写产物请开新 Task 显式 `readOnly:false`，或用 `export_result` 保存已有结果。
+MCP 工具面还提供：
 
-同一 repo 和同一 Codex thread 都有互斥锁；全局最多两个活动 Worker、每 client 默认一个。取消/关停的 SIGTERM→SIGKILL 宽限期可用 `CODEX_COMPANION_CANCEL_GRACE_MS`（默认 3 秒）覆盖。
+- `recent_jobs(cwd?, states?, limit?)`：只用于断线后找回当前 client 自己的 Job ID。
+- `export_result(jobId, path)`：把已有结果写入 workspace，不重新执行 Codex；需要
+  `write` 能力。
 
-connector（`claude-plugin/scripts/connector.mjs`）增量转发 SSE，逐条 `data` 事件立即写回 stdio，不缓存完整历史；三种超时相互独立、可用环境变量覆盖：连接/首字节 `CODEX_COMPANION_CONNECT_TIMEOUT_MS`（默认 5 秒）、请求 inactivity `CODEX_COMPANION_INACTIVITY_TIMEOUT_MS`（默认 60 秒，被每个 SSE 分片或心跳续期）、工具总执行 `CODEX_COMPANION_TOTAL_TIMEOUT_MS`（默认 30 分钟，心跳不能突破）。为避免 Bearer token 被错误配置发送到外部地址，connector、transcript upload 和 Stop gate 共用同一个 URL 策略：`CODEX_COMPANION_URL` 只接受 `127.0.0.1`、`localhost` 或 `host.docker.internal` 的 HTTP `/mcp` 地址。Client 侧的 MCP timeout 需显式设为大于典型 Codex 任务耗时。
+## Job 与结果
+
+带 progress token 的 `status(jobId)` 默认最多等待 120 秒，并在同一请求上发送 JobEvent
+和静默心跳。等待窗口耗尽但 Job 仍在运行时，再调用一次即可；`waitMs:0` 可获取非阻塞
+快照。
+
+连接器分别限制：
+
+| 配置 | 默认值 | 含义 |
+|---|---:|---|
+| `CODEX_COMPANION_CONNECT_TIMEOUT_MS` | `5000` | 获取响应头/首字节的最长时间 |
+| `CODEX_COMPANION_INACTIVITY_TIMEOUT_MS` | `60000` | 流开始后允许的最长静默时间 |
+| `CODEX_COMPANION_TOTAL_TIMEOUT_MS` | `1800000` | 整个请求的硬上限 |
+| `CODEX_COMPANION_MAX_SSE_EVENT_BYTES` | `8388608` | 单个未完成 SSE 事件的最大缓冲 |
+
+最后一条完整 assistant 消息会持续写入有界 `partialResult`。即使 Worker 在 finalize
+阶段中断，`result` 仍可返回最后一段完整文本。超大结果会物化为带长度和 SHA-256 的
+owner-bound artifact，并支持损坏后从 TTL 内的 SQLite 真相重建。
+
+## Daemon 配置
+
+安装时读取当前环境变量并固化到 LaunchAgent；配置改变后重新执行 `npm run build` 和
+`node dist/cli/main.js install`。
+
+| 环境变量 | 默认值 | 说明 |
+|---|---|---|
+| `CODEX_COMPANION_PROJECT_ROOT` | 当前目录 | 项目与 `dist` 所在目录 |
+| `CODEX_COMPANION_STATE_ROOT` | `~/.codex-companion` | SQLite、token、artifact 和日志 |
+| `CODEX_COMPANION_WORKSPACE` | `~/workspace` | 宿主工作区根目录 |
+| `CODEX_COMPANION_PUBLIC_ROOTS` | `/workspace,<宿主根>` | 客户端可使用的绝对路径别名 |
+| `CODEX_HOME` | `~/.codex` | 宿主 Codex 登录目录 |
+| `CODEX_COMPANION_PORT` | `47831` | loopback 服务端口 |
+| `CODEX_COMPANION_RESULT_TTL_DAYS` | `7` | Job 敏感数据保留天数 |
+| `CODEX_COMPANION_CANCEL_GRACE_MS` | `3000` | SIGTERM 到 SIGKILL 的宽限期 |
+| `CODEX_COMPANION_STATUS_MAX_WAIT_MS` | `120000` | 单次 status 最长等待 |
+| `CODEX_COMPANION_RETENTION_INTERVAL_MS` | `3600000` | 清理任务周期 |
+| `CODEX_COMPANION_SUPPORTED_CODEX_VERSION` | `0.144.1` | 逗号分隔的已验证版本集合 |
+| `CODEX_COMPANION_CODEX_VERSION_MODE` | `strict` | `strict` 或手工验证后的 `warn` |
+
+`CODEX_COMPANION_URL` 只接受以下本地 HTTP `/mcp` 地址，避免 Bearer token 被误发到
+外部服务：
+
+- `http://127.0.0.1[:port]/mcp`
+- `http://localhost[:port]/mcp`
+- `http://host.docker.internal[:port]/mcp`
+
+connector、transcript upload、SessionStart 和 Stop gate 共用这套 URL 策略。
 
 ## Stop review gate
 
-Stop Hook 已安装但默认关闭；默认状态不会发起 MCP/Codex 请求。配置文件为：
+Stop Hook 已随插件安装，但默认关闭，不会发起 MCP 或 Codex 请求。
+
+在客户端 HOME 下创建：
 
 ```text
 ~/.config/codex-companion/config.json
 ```
 
-全局启用示例：
+示例：
 
 ```json
 {
@@ -126,9 +251,13 @@ Stop Hook 已安装但默认关闭；默认状态不会发起 MCP/Codex 请求�
 }
 ```
 
-仅在 `task/resume/status/result/cancel` 和真实 E2E 均通过后启用。Hook 检查 `stop_hook_active` 和环境递归标志；daemon 会把 client/session/回复指纹与当前 Git 工作区指纹组合，同一组合的 gate 在 SQLite 事务中原子创建或复用，回复或仓库状态变化时取消被替代的活动 Job 并创建新 Job，避免复用旧 verdict。Hook 本地不保存锁文件，因此进程被 `SIGKILL` 后不会永久抑制后续 gate。daemon/Codex 不可用时只提示并允许退出。把 session ID 加入 `disabledSessions` 可单独关闭。
+启用后，daemon 把 client/session/回复指纹与当前 Git 工作区指纹组合。同一状态可以复用
+已有 verdict；回复或仓库内容变化会使旧 verdict 失效。Hook 没有本地锁文件，
+`SIGKILL` 不会永久抑制后续 gate。daemon 或 Codex 不可用时，Hook 提示后 fail-open。
 
-## 运维
+建议先完成真实 `task/resume/status/result/cancel` E2E，再启用此功能。
+
+## 运维与 token 管理
 
 ```bash
 node dist/cli/main.js status
@@ -139,82 +268,170 @@ node dist/cli/main.js stop
 node dist/cli/main.js start
 ```
 
-token 管理：
-
 ```bash
 node dist/cli/main.js token create <client-id> [token-file] --roots=/workspace --capabilities=review,write,transfer --max-active=1
-node dist/cli/main.js token rotate <client-id> [token-file] --roots=/workspace,/Users/your-user/workspace --capabilities=review,write,transfer,host_transfer_path --max-active=2
+node dist/cli/main.js token rotate <client-id> [token-file] --roots=/workspace --capabilities=review,write,transfer --max-active=1
 node dist/cli/main.js token revoke <client-id>
 ```
 
-token 数据库只保存 SHA-256 哈希。daemon 每次请求都实时查库鉴权，因此 rotate/revoke 在下一次请求即生效，无需 restart。rotate 使用 active/pending 两阶段提交：无论进程中断发生在数据库更新前还是 token 文件原子替换后，磁盘上的 token 都仍可认证；再次 install 会修复缺失、被撤销、错配或待确认的 token 记录，而不会无故轮换一个有效 token。
-`host_transfer_path` 只授予宿主可信 client；容器 `cc` 只保留 `transfer`，必须先走 owner-bound uploadId，不能让 daemon 代读宿主 `~/.claude/projects`。
+rotate/revoke 会在下一次请求生效，无需重启 daemon。token 文件使用 active/pending
+两阶段提交和原子替换；再次 `install` 会幂等修复缺失、错配或中断状态。
 
-日志位于 `~/.codex-companion/logs/`；普通日志不记录 token、完整 prompt、源码、transcript 或 reasoning。
+`host_transfer_path` 只能授予宿主可信 client。容器 client 必须先上传 owner-bound
+transcript，不能让 daemon 代读宿主 `~/.claude/projects`。
 
-## 验证
+日志位于 `~/.codex-companion/logs/`，普通日志不记录 token、完整 prompt、源码、
+transcript 或 reasoning。
+
+## 升级与重新安装
+
+先在仓库中验证并重新加载宿主 daemon：
 
 ```bash
-npm test
+git pull --ff-only
+npm ci
+npm rebuild better-sqlite3 --build-from-source
 npm run typecheck
+npm test
 npm run build
-RUN_REAL_CODEX_E2E=1 npx tsx --test tests/e2e/real-daemon.test.ts
-RUN_CONTAINER_E2E=1 npx tsx --test tests/e2e/container-connector.test.ts
+node dist/cli/main.js install
+node dist/cli/main.js doctor
 ```
 
-真实测试只使用临时 Git 仓库/fixture。不要设置 `REAL_CLAUDE_TRANSCRIPT`，除非明确同意把该私人 transcript 导入 Codex；默认测试使用合成 transcript。
+然后刷新容器 marketplace：
 
-## 升级
+```bash
+docker exec cc /home/claude/.npm-global/bin/claude plugin marketplace update codex-companion-local
+docker exec cc /home/claude/.npm-global/bin/claude plugin update codex-mcp@codex-companion-local
+```
 
-1. 停止自动 Stop gate。
-2. 在非生产副本更新依赖或 `vendor/openai-codex-plugin-cc` 固定 commit。
-3. 用 `npm run verify:vendor -- <clean-checkout>` 重放并比对 `patches/0001-codex-companion-runtime.patch`，更新 `docs/compatibility.md`。
-4. 运行全部自动测试和两个真实 E2E。
-5. 同步源码到正式目录，执行 `npm ci`、native rebuild、build。
-6. `node dist/cli/main.js restart`。
-7. `claude plugin marketplace update codex-companion-local`，再 update 插件并重启 Claude session。
+Claude CLI 的 `plugin update` 依据 manifest 版本判断是否需要替换缓存。如果本地源码已经
+变化但插件版本没有增加，它会报告“already at the latest version”。此时强制重装唯一目标：
 
-不自动升级 Codex CLI、MCP SDK 或上游插件。
+```bash
+docker exec cc /home/claude/.npm-global/bin/claude plugin uninstall codex-mcp@codex-companion-local --scope user
+docker exec cc /home/claude/.npm-global/bin/claude plugin install codex-mcp@codex-companion-local --scope user
+```
 
-## 卸载与回滚
+最后新开 Claude Code 会话。可以用以下方式确认新增文件确实进入缓存：
+
+```bash
+docker exec cc test -f /home/claude/.claude/plugins/cache/codex-companion-local/codex-mcp/0.1.0/scripts/local-gateway-url.mjs
+```
+
+依赖或 vendored runtime 升级还必须运行：
+
+```bash
+npm run verify:vendor -- <clean-upstream-checkout>
+```
+
+项目不会自动升级 Codex CLI、MCP SDK 或 vendored 上游插件。
+
+## 开发与验证
+
+```bash
+npm run typecheck
+npm test
+npm run build
+```
+
+真实 E2E：
+
+```bash
+RUN_REAL_CODEX_E2E=1 npx tsx --test tests/e2e/real-daemon.test.ts
+RUN_CONTAINER_E2E=1 npx tsx --test tests/e2e/container-connector.test.ts
+RUN_LAUNCHAGENT_E2E=1 npx tsx --test tests/e2e/launchagent-persistence.test.ts
+```
+
+真实测试只使用临时 Git 仓库或 fixture。不要设置 `REAL_CLAUDE_TRANSCRIPT`，除非明确
+同意把私人 transcript 导入 Codex；默认测试使用合成 transcript。
+
+## 常见问题
+
+### `401 unauthorized`
+
+容器 token 文件缺失、内容过期或对应 client 已 rotate/revoke。重新通过 stdin 写入
+`~/.codex-companion/tokens/cc`，并检查 owner/mode。无需重启 daemon。
+
+### 容器连接超时
+
+```bash
+docker exec cc node -e 'fetch("http://host.docker.internal:47831/healthz").then(r => console.log(r.status))'
+```
+
+同时确认 daemon 监听 `127.0.0.1:47831`、容器支持 `host.docker.internal`，以及
+`CODEX_COMPANION_URL` 没有被配置成外部或 HTTPS 地址。
+
+### `Codex ... is not in the validated set`
+
+当前 Codex CLI 不在严格验证集合中。先运行完整自动化和真实 E2E，再把版本加入
+`CODEX_COMPANION_SUPPORTED_CODEX_VERSION`；只有明确接受兼容风险时才使用 `warn`。
+
+### marketplace 路径不存在
+
+不要照抄固定的 `/workspace/codex-companion-mcp`。根据宿主仓库相对 workspace 根目录的
+路径计算容器路径。例如宿主仓库位于 `workspace/myworkspace/codex-companion-mcp`，
+容器路径就是 `/workspace/myworkspace/codex-companion-mcp`。
+
+### Claude 报 `OAuth session expired`
+
+这是容器 Claude 自身登录态过期，需要在容器交互执行 `/login`。它与 Codex 登录状态和
+Codex Companion token 无关。
+
+### `Not logged in`
+
+在宿主执行 `codex login`。容器不应登录 Codex，也不应存在
+`~/.codex/auth.json`。
+
+### transfer 失败
+
+确认输入是 Claude JSONL、包含一致的 `sessionId`，并通过 uploadId 传输。上传目录会在
+成功、失败或取消后清理。
+
+## 卸载
 
 ```bash
 node dist/cli/main.js uninstall
 ```
 
-卸载只移除 LaunchAgent，保留 `~/.codex-companion` 数据。CLI 故意不提供自动 purge；检查后再人工删除状态目录。薄插件可独立禁用/卸载：
+卸载只移除 LaunchAgent，保留 `~/.codex-companion` 状态。CLI 故意不自动 purge；
+检查内容后再人工删除。
+
+容器插件可以独立卸载：
 
 ```bash
-claude plugin disable codex-mcp@codex-companion-local
-claude plugin uninstall codex-mcp@codex-companion-local
+docker exec cc /home/claude/.npm-global/bin/claude plugin uninstall codex-mcp@codex-companion-local --scope user
 ```
 
-回滚不修改宿主 `~/.codex`，不会影响 `codex` CLI 或官方 `codex@openai-codex` 插件。
-
-## 排错
-
-- `401 unauthorized`：token 文件错误、已 rotate/revoke，或 daemon 未重启。
-- `403 Invalid Host`：版本未包含 `host.docker.internal` allowlist；更新、构建并重启 daemon。
-- 容器连接超时：先在容器运行 `node -e 'fetch("http://host.docker.internal:47831/healthz").then(r=>console.log(r.status))'`。
-- `Not logged in`：宿主执行 `codex login`；容器不应登录 Codex。
-- Claude 报 `OAuth session expired`：这是容器 Claude 自身登录态过期，在容器交互执行 `/login`；与 Codex/MCP token 无关。
-- Hook 报宿主绝对路径不存在：不要把宿主 `~/.claude` 设置原样复制到不同 HOME；本插件脚本均通过 `${CLAUDE_PLUGIN_ROOT}` 定位。
-- transfer 失败：确认 transcript 是 Claude JSONL、包含一致的 `sessionId`，并使用 uploadId；上传目录在成功/失败后会清理。
-- 查看最近错误：`node dist/cli/main.js logs`。
+卸载或回滚不会修改宿主 `~/.codex`，也不会影响官方
+`codex@openai-codex` 插件。
 
 ## 安全边界
 
-第一版只支持同一 macOS 用户控制的可信本地客户端，不是公网服务或敌对多租户系统。
+本项目面向同一 macOS 用户控制的可信本地客户端，不是公网服务或敌对多租户系统。
 
-- 仅监听 loopback；Host allowlist 固定为 `127.0.0.1`、`localhost`、`host.docker.internal`。
-- 所有 MCP/上传请求都要求 client token；Job/result/cancel/artifact 校验 owner。
-- client 只能访问 `/Users/your-user/workspace`（容器别名 `/workspace`）；拒绝 `..`、兄弟前缀和 symlink 逃逸。
-- 不支持 `danger-full-access`、任意 env、任意 App Server method 或任意 `CODEX_HOME`。
-- 容器中不应存在 `~/.codex/auth.json`。
-- 下游 MCP/插件默认禁用，避免容器间接获得宿主数据库、浏览器等权限。
-- transcript 流式校验、大小/行长限制、owner 绑定、`0600`、短 TTL，并在 Job 终态后删除。
-- 超大结果 artifact 位于 `~/.codex-companion/artifacts`，权限 `0600`，只能由原 Job owner 分块读取。
+- daemon 仅监听 loopback，并校验 Host allowlist。
+- 所有 MCP 和上传请求都要求独立 client token。
+- client 只能访问配置的 workspace 根和别名；拒绝 traversal、兄弟前缀和 symlink
+  逃逸。
+- Review 固定 `read-only`；Task 最多 `workspace-write`；approval policy 固定
+  `never`。
+- 不支持 `danger-full-access`、任意环境变量、任意 App Server method 或任意
+  `CODEX_HOME`。
+- 容器不应包含宿主 Codex 凭据。
+- transcript 流式校验、大小限制、owner 绑定、私有权限和短 TTL。
+- artifact 使用私有原子写入、长度与 SHA-256 校验，并只允许原 Job owner 读取。
+
+详细设计与变更依据：
+
+- [架构设计](docs/design/2026-07-15-codex-companion-mcp-design.md)
+- [实施计划](docs/plans/2026-07-15-codex-companion-mcp-implementation-plan.md)
+- [计划变更记录](docs/plan-changes.md)
+- [兼容性说明](docs/compatibility.md)
+- [验证证据](docs/verification.md)
 
 ## 来源与许可证
 
-本工程为 Apache-2.0。官方 Claude Code Codex 插件 v1.0.6、commit `db52e28f4d9ded852ab3942cea316258ae4ef346` 固定 vendoring，来源和本地补丁见 `vendor/UPSTREAM.md`、`NOTICE` 与 `patches/`。
+本项目使用 Apache-2.0 许可证。固定 vendoring 的上游 Claude Code Codex 插件版本、来源
+和本地补丁见 [vendor/UPSTREAM.md](vendor/UPSTREAM.md)、[NOTICE](NOTICE) 与
+[`patches/`](patches/)。
