@@ -11,8 +11,8 @@
 - 不能访问配置工作区之外的路径；
 - Review 始终只读，写任务最多使用 `workspace-write`。
 
-> 当前版本：`0.1.0`。已验证基线与真实 E2E 证据见
-> [docs/verification.md](docs/verification.md)。
+> 当前版本：`0.1.0`。发布前至少运行 `npm run typecheck`、`npm test` 和
+> `npm run build`。
 
 ## 它解决什么问题
 
@@ -421,14 +421,6 @@ docker exec cc /home/claude/.npm-global/bin/claude plugin uninstall codex-mcp@co
 - 容器不应包含宿主 Codex 凭据。
 - transcript 流式校验、大小限制、owner 绑定、私有权限和短 TTL。
 - artifact 使用私有原子写入、长度与 SHA-256 校验，并只允许原 Job owner 读取。
-
-详细设计与变更依据：
-
-- [架构设计](docs/design/2026-07-15-codex-companion-mcp-design.md)
-- [实施计划](docs/plans/2026-07-15-codex-companion-mcp-implementation-plan.md)
-- [计划变更记录](docs/plan-changes.md)
-- [兼容性说明](docs/compatibility.md)
-- [验证证据](docs/verification.md)
 
 ## 来源与许可证
 

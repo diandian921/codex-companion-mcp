@@ -10,4 +10,4 @@
 - Job、thread、result、cancel 必须校验 client ownership。
 - 不把 token、完整 prompt、源码、transcript 或 reasoning 写入普通日志。
 - 修改后至少运行 `npm run typecheck` 与相关测试；真实 Codex E2E 单独运行并记录证据。
-- 计划发生变化时同步更新 `docs/plan-changes.md`，包含日期、触发证据、影响和替代方案。
+- 计划发生变化时在提交或 PR 说明中记录触发证据、影响和替代方案。
