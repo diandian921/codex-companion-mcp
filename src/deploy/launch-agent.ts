@@ -14,6 +14,9 @@ export type LaunchAgentOptions = {
   supportedCodexVersion: string;
   versionMode: "strict" | "warn";
   path: string;
+  // Proxy settings of the installing shell, by variable name. launchd starts the daemon with
+  // none of that shell's environment, so they are persisted with the rest of its settings.
+  proxyEnv: Record<string, string>;
 };
 
 export function renderLaunchAgent(options: LaunchAgentOptions): string {
@@ -44,7 +47,9 @@ export function renderLaunchAgent(options: LaunchAgentOptions): string {
     <key>CODEX_COMPANION_STATUS_MAX_WAIT_MS</key><string>${options.statusMaxWaitMs}</string>
     <key>CODEX_COMPANION_RETENTION_INTERVAL_MS</key><string>${options.retentionIntervalMs}</string>
     <key>CODEX_COMPANION_SUPPORTED_CODEX_VERSION</key><string>${xml(options.supportedCodexVersion)}</string>
-    <key>CODEX_COMPANION_CODEX_VERSION_MODE</key><string>${options.versionMode}</string>
+    <key>CODEX_COMPANION_CODEX_VERSION_MODE</key><string>${options.versionMode}</string>${Object.entries(options.proxyEnv)
+      .map(([name, value]) => `\n    <key>${xml(name)}</key><string>${xml(value)}</string>`)
+      .join("")}
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>

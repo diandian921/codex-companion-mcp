@@ -19,7 +19,8 @@ test("LaunchAgent persists every daemon runtime and policy setting", () => {
     retentionIntervalMs: 30_000,
     supportedCodexVersion: "0.144.1,0.145.0",
     versionMode: "warn",
-    path: "/opt/node/bin:/usr/bin:/bin"
+    path: "/opt/node/bin:/usr/bin:/bin",
+    proxyEnv: { HTTPS_PROXY: "http://user:p&ss@proxy.invalid:3128", no_proxy: "localhost,127.0.0.1" }
   });
   assert.match(plist, /\/opt\/node\/bin\/node/);
   assert.match(plist, /127\.0\.0\.1/);
@@ -33,7 +34,11 @@ test("LaunchAgent persists every daemon runtime and policy setting", () => {
     ["CODEX_COMPANION_STATUS_MAX_WAIT_MS", "180000"],
     ["CODEX_COMPANION_RETENTION_INTERVAL_MS", "30000"],
     ["CODEX_COMPANION_SUPPORTED_CODEX_VERSION", "0.144.1,0.145.0"],
-    ["CODEX_COMPANION_CODEX_VERSION_MODE", "warn"]
+    ["CODEX_COMPANION_CODEX_VERSION_MODE", "warn"],
+    // launchd does not inherit the installing shell's environment, so the proxy the daemon's
+    // workers need has to be written out as well.
+    ["HTTPS_PROXY", "http://user:p&amp;ss@proxy\\.invalid:3128"],
+    ["no_proxy", "localhost,127\\.0\\.0\\.1"]
   ]) {
     assert.match(plist, new RegExp(`<key>${key}</key><string>${value}</string>`));
   }

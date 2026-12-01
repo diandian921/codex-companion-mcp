@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +8,7 @@ import { doctor } from "../server/doctor.js";
 import { ensureClientToken, generateClientToken, revokeClientToken } from "../server/token-cli.js";
 import { parseDaemonConfig } from "../server/config.js";
 import type { ClientCapability } from "../auth/token-authenticator.js";
+import { PROXY_ENV_NAMES } from "../jobs/worker-supervisor.js";
 
 const LABEL = "com.local.codex-companion-mcp";
 const uid = process.getuid?.() ?? 0;
@@ -77,6 +78,9 @@ function install(): void {
   const ccToken = path.join(stateRoot, "tokens", "cc");
   ensureClientToken({ clientId: "cc", stateRoot, tokenFile: ccToken });
   const nodeDir = path.dirname(process.execPath);
+  const proxyEnv = Object.fromEntries(
+    PROXY_ENV_NAMES.flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : []))
+  );
   const plist = renderLaunchAgent({
     label: LABEL,
     nodeBin: process.execPath,
@@ -92,9 +96,14 @@ function install(): void {
     retentionIntervalMs: config.retentionIntervalMs,
     supportedCodexVersion: config.supportedCodexVersion,
     versionMode: config.versionMode,
-    path: `${nodeDir}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`
+    path: `${nodeDir}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`,
+    proxyEnv
   });
-  writeFileSync(plistPath, plist, { mode: 0o644 });
+  // A proxy URL can carry a user name and password, so a plist that holds one is kept private
+  // to its owner. The mode option only applies when the file is created, hence the chmod.
+  const plistMode = Object.keys(proxyEnv).length > 0 ? 0o600 : 0o644;
+  writeFileSync(plistPath, plist, { mode: plistMode });
+  chmodSync(plistPath, plistMode);
   spawnSync("launchctl", ["bootout", domain, plistPath], { stdio: "ignore" });
   run("launchctl", ["bootstrap", domain, plistPath]);
   console.log(`Installed ${LABEL}. Use the plugin at ${projectRoot}/claude-plugin.`);
