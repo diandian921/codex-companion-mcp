@@ -48,10 +48,14 @@ async function runGate() {
 
   const deadline = Date.now() + MAX_WAIT_MS;
   let job;
+  // Resume after the last event already returned; without it every call returns at once with
+  // the same events and the wait degrades into a tight request loop.
+  let afterSeq = 0;
   while (Date.now() < deadline) {
-    const status = await callTool("status", { jobId, waitMs: 30_000 });
+    const status = await callTool("status", { jobId, waitMs: 30_000, afterSeq });
     job = status.job ?? status;
     if (TERMINAL.has(job.status)) break;
+    if (Number.isInteger(status.nextSeq)) afterSeq = status.nextSeq;
   }
   if (!job || !TERMINAL.has(job.status)) {
     note(`Codex Stop gate job ${jobId} is still running; inspect it with /codex-mcp:status.`);

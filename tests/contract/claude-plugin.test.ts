@@ -1,11 +1,20 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtempSync } from "node:fs";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+
+import { TokenAuthenticator, hashToken } from "../../src/auth/token-authenticator.js";
+import type { CodexBackend } from "../../src/backend/codex-backend.js";
+import { JobStore } from "../../src/jobs/job-store.js";
+import { createCompanionMcpServer } from "../../src/mcp/create-server.js";
+import { WorkspacePolicy } from "../../src/policy/workspace-policy.js";
+import { createHttpGateway } from "../../src/server/http-gateway.js";
+import { CompanionService } from "../../src/service/companion-service.js";
 
 test("thin Claude commands route only through Codex MCP tools", () => {
   const marketplace = JSON.parse(
@@ -304,4 +313,90 @@ test("a SIGKILLed Stop hook cannot permanently suppress the next gate", async (t
   const content = readFileSync(script, "utf8");
   assert.match(content, /stop_gate_acquire/);
   assert.doesNotMatch(content, /openSync|\.lock/);
+});
+
+test("Stop gate hook waits for new job events instead of re-reading the ones it has seen", async (t) => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-hook-wait-")));
+  const workspace = path.join(root, "workspace");
+  const configRoot = path.join(root, "home", ".config", "codex-companion");
+  mkdirSync(workspace);
+  mkdirSync(configRoot, { recursive: true });
+  writeFileSync(path.join(configRoot, "config.json"), JSON.stringify({ stopGateEnabled: true }));
+  const token = "h".repeat(48);
+  const tokenFile = path.join(configRoot, "token");
+  writeFileSync(tokenFile, `${token}\n`, { mode: 0o600 });
+
+  // One progress event, then a turn that stays running long enough for a re-reading hook to
+  // issue hundreds of status calls.
+  const backend: CodexBackend = {
+    async probe() {
+      return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" };
+    },
+    async review() { throw new Error("unused"); },
+    async task(request) {
+      request.onProgress?.({ phase: "running", message: "reviewing the turn" });
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      return { status: 0, threadId: "66666666-6666-4666-8666-666666666666", finalMessage: "ALLOW: nothing blocking", stderr: "", touchedFiles: [], commandExecutions: [] };
+    },
+    async transfer() { throw new Error("unused"); }
+  };
+  const store = new JobStore(path.join(root, "state", "jobs.sqlite3"));
+  const service = new CompanionService({
+    backend,
+    store,
+    policy: new WorkspacePolicy({ hostRoot: workspace, clientRoots: [workspace] })
+  });
+  const app = createHttpGateway({
+    authenticator: new TokenAuthenticator([
+      { clientId: "hook-client", tokenHash: hashToken(token), enabled: true, capabilities: ["review"] }
+    ]),
+    createServer: (client) => createCompanionMcpServer({
+      backend,
+      publicRoots: [workspace],
+      service,
+      clientId: client.clientId,
+      capabilities: ["review"]
+    })
+  });
+  const listener = app.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => listener.once("listening", resolve));
+  t.after(async () => {
+    listener.closeAllConnections();
+    listener.close();
+    await service.shutdown();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  let mcpRequests = 0;
+  listener.on("request", (request: { method?: string; url?: string }) => {
+    if (request.method === "POST" && request.url === "/mcp") mcpRequests += 1;
+  });
+
+  const hook = spawn(
+    process.execPath,
+    [path.join(process.cwd(), "claude-plugin", "scripts", "stop-review-gate-hook.mjs")],
+    {
+      env: {
+        ...process.env,
+        HOME: path.join(root, "home"),
+        USERPROFILE: path.join(root, "home"),
+        CODEX_COMPANION_URL: `http://127.0.0.1:${(listener.address() as AddressInfo).port}/mcp`,
+        CODEX_COMPANION_TOKEN_FILE: tokenFile
+      },
+      stdio: ["pipe", "pipe", "pipe"]
+    }
+  );
+  let stdout = "";
+  let stderr = "";
+  hook.stdout.on("data", (chunk) => { stdout += chunk; });
+  hook.stderr.on("data", (chunk) => { stderr += chunk; });
+  hook.stdin.end(JSON.stringify({ session_id: "wait-session", cwd: workspace, last_assistant_message: "done" }));
+  const stuck = setTimeout(() => hook.kill(), 30_000);
+  const code = await new Promise<number | null>((resolve) => hook.once("close", resolve));
+  clearTimeout(stuck);
+
+  assert.deepEqual({ code, stdout, stderr }, { code: 0, stdout: "", stderr: "" });
+  // A waiting hook needs a handful of calls (acquire, status per new event, result); one that
+  // re-reads the same event issues hundreds while the turn runs.
+  assert.ok(mcpRequests <= 6, `hook issued ${mcpRequests} MCP requests for one short job`);
 });
