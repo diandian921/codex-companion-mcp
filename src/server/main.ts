@@ -16,6 +16,7 @@ import { DaemonLock } from "./daemon-lock.js";
 import { classifyError } from "../errors.js";
 import { RetentionCoordinator } from "./retention-coordinator.js";
 import { parseDaemonConfig } from "./config.js";
+import { isMainModule } from "./main-module.js";
 
 export function startDaemon(env: NodeJS.ProcessEnv = process.env) {
   const config = parseDaemonConfig(env);
@@ -167,7 +168,7 @@ export function startDaemon(env: NodeJS.ProcessEnv = process.env) {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMainModule(import.meta.url)) {
   const daemon = startDaemon();
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.once(signal, () => void daemon.close().finally(() => process.exit(0)));

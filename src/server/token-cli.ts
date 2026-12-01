@@ -9,6 +9,7 @@ import {
   type ClientTokenRecord
 } from "../auth/token-authenticator.js";
 import { JobStore } from "../jobs/job-store.js";
+import { isMainModule } from "./main-module.js";
 
 export type ClientTokenOptions = {
   clientId: string;
@@ -195,7 +196,7 @@ function samePolicy(
     JSON.stringify(left.allowedRoots ?? []) === JSON.stringify(right.allowedRoots ?? []);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMainModule(import.meta.url)) {
   const clientId = process.argv[2];
   if (!clientId) {
     throw new Error("Usage: token-cli <client-id> [token-file] [--roots=a,b] [--capabilities=review,write,transfer] [--max-active=1]");
