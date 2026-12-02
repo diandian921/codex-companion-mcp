@@ -57,6 +57,8 @@ flowchart LR
 - Job、thread、result、artifact 和 cancel 都校验 client ownership。
 - 输入、结果、事件和 artifact 默认保留 7 天，并由常驻 retention 任务持续清理。
 - daemon 重启后继续排队 Job；中断的运行中 Job 标记为 `interrupted`，不会自动重跑写操作。
+- 同一个 `/mcp` 端点同时支持 MCP 2026-07-28 修订（无握手，每个请求自带协议版本）和此前
+  的握手式修订；连接器会按消息内容补齐新修订要求的请求头。
 - 公开生命周期为持久化 `jobId → status → result`。原生 MCP Tasks 尚未接入生产工具面。
 
 一次自动任务的正常流程是：
@@ -204,6 +206,10 @@ MCP 工具面还提供：
 | `CODEX_COMPANION_TOTAL_TIMEOUT_MS` | `1800000` | 整个请求的硬上限 |
 | `CODEX_COMPANION_MAX_SSE_EVENT_BYTES` | `8388608` | 单个未完成 SSE 事件的最大缓冲 |
 
+静默指没有事件到达：网关传输层的保活注释帧不算进度，而订阅流（`subscriptions/listen`）按
+设计保持安静、不受静默上限约束。客户端取消某个请求或关闭连接器的输入后，连接器会立即放弃
+对应的在途请求。
+
 最后一条完整 assistant 消息会持续写入有界 `partialResult`。即使 Worker 在 finalize
 阶段中断，`result` 仍可返回最后一段完整文本。超大结果会物化为带长度和 SHA-256 的
 owner-bound artifact，并支持损坏后从 TTL 内的 SQLite 真相重建。`artifact` 默认返回 base64
@@ -327,7 +333,7 @@ docker exec cc /home/claude/.npm-global/bin/claude plugin install codex-mcp@code
 最后新开 Claude Code 会话。可以用以下方式确认新增文件确实进入缓存：
 
 ```bash
-docker exec cc test -f /home/claude/.claude/plugins/cache/codex-companion-local/codex-mcp/0.1.1/scripts/local-gateway-url.mjs
+docker exec cc test -f /home/claude/.claude/plugins/cache/codex-companion-local/codex-mcp/0.1.2/scripts/local-gateway-url.mjs
 ```
 
 依赖或 vendored runtime 升级还必须运行：
