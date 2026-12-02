@@ -28,7 +28,7 @@ test("a lock file that cannot be written is refused instead of passing for a loc
   t.after(() => chmodSync(file, 0o644));
 
   // Opened read-only, the file would lock nothing: two daemons could both "hold" it.
-  assert.throws(() => DaemonLock.acquire(root), { code: "SQLITE_READONLY" });
+  assert.throws(() => DaemonLock.acquire(root), { code: "LOCK_FILE_READONLY" });
 });
 
 test("a daemon in another process holds the lock until it dies, however it dies", async (t) => {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import Database from "better-sqlite3";
+import { DatabaseSync } from "node:sqlite";
 
 import { JobStore } from "../../src/jobs/job-store.js";
 import { ArtifactStore } from "../../src/artifacts/artifact-store.js";
@@ -132,7 +132,7 @@ test("clients recorded before profiles existed stay sandboxed", (t) => {
   removeAfterTests(root);
   const file = path.join(root, "jobs.sqlite3");
   // The clients table as it was, with one client in it.
-  const before = new Database(file);
+  const before = new DatabaseSync(file);
   before.exec(`
     CREATE TABLE clients (
       client_id TEXT PRIMARY KEY,
@@ -163,7 +163,7 @@ test("clients recorded before profiles existed stay sandboxed", (t) => {
 
   // Only the exact value that widens access does so; anything else written there is sandboxed.
   for (const stored of ["LOCAL", "trusted", "", "local "]) {
-    const raw = new Database(file);
+    const raw = new DatabaseSync(file);
     raw.prepare("UPDATE clients SET profile = ? WHERE client_id = 'cc'").run(stored);
     raw.close();
     assert.equal(store.listClients()[0]?.profile, "sandboxed", JSON.stringify(stored));
@@ -242,4 +242,25 @@ test("an active Stop gate lease survives closing and reopening SQLite", (t) => {
   assert.equal(recovered.reused, true);
   assert.equal(recovered.job.jobId, first.job.jobId);
   assert.equal(recovered.job.status, "queued");
+});
+
+test("a store write that fails part way leaves nothing of itself behind", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-store-rollback-"));
+  removeAfterTests(root);
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  // A lease too long to be written as a date fails after the claim has already created its
+  // job. The claim is one transaction, so that job must not remain.
+  assert.throws(
+    () => store.claimStopGate({
+      ownerClientId: "a", sessionKey: "s".repeat(64), fingerprint: "f".repeat(64),
+      repoRoot: "/repo", input: {}, leaseTtlMs: Number.MAX_VALUE
+    }),
+    RangeError
+  );
+  assert.deepEqual(store.recentByOwner("a"), []);
+  // And the store is usable afterwards.
+  assert.equal(store.claimStopGate({
+    ownerClientId: "a", sessionKey: "s".repeat(64), fingerprint: "f".repeat(64), repoRoot: "/repo", input: {}
+  }).reused, false);
 });
