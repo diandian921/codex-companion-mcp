@@ -3,6 +3,7 @@ import path from "node:path";
 
 import type { JobExecutor, JobExecutionResult } from "./job-scheduler.js";
 import { CompanionError, isCompanionErrorCode } from "../errors.js";
+import { stopProcessTree } from "../platform/process-tree.js";
 
 export type WorkerBackendConfig = {
   projectRoot: string;
@@ -44,19 +45,21 @@ export function createWorkerExecutor(options: {
         signal.removeEventListener("abort", abort);
         fn();
       };
-      const killGroup = (signalName: NodeJS.Signals) => {
+      const stopWorker = (force: boolean) => {
         if (!child.pid) return;
         try {
-          process.kill(-child.pid, signalName);
+          stopProcessTree(child.pid, force);
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+          // This runs from a timer: an error escaping here would end the daemon and every
+          // other job with it. The next step of the escalation still gets its turn.
+          console.error(`Could not stop worker ${child.pid}: ${error instanceof Error ? error.message : String(error)}`);
         }
       };
       const abort = () => {
         if (child.connected) child.send({ type: "cancel" });
         termTimer = setTimeout(() => {
-          killGroup("SIGTERM");
-          killTimer = setTimeout(() => killGroup("SIGKILL"), 1_000);
+          stopWorker(false);
+          killTimer = setTimeout(() => stopWorker(true), 1_000);
         }, options.killGraceMs ?? 3_000);
       };
       signal.addEventListener("abort", abort, { once: true });
