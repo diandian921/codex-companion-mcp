@@ -384,13 +384,19 @@ export class JobStore {
       this.#db
         .prepare("SELECT * FROM job_events WHERE job_id = ? AND seq > ? ORDER BY seq LIMIT ?")
         .all(jobId, afterSeq, boundedLimit) as DbEvent[]
-    ).map((row) => ({
-      jobId: row.job_id,
-      seq: row.seq,
-      phase: row.phase,
-      summary: row.summary,
-      createdAt: row.created_at
-    }));
+    ).map(mapEvent);
+  }
+
+  lastEvent(jobId: string): JobEvent | undefined {
+    const row = this.#db
+      .prepare("SELECT * FROM job_events WHERE job_id = ? ORDER BY seq DESC LIMIT 1")
+      .get(jobId) as DbEvent | undefined;
+    return row && mapEvent(row);
+  }
+
+  /** How long a finished job's input, result and events are kept before they are redacted. */
+  get resultTtlMs(): number {
+    return this.#resultTtlMs;
   }
 
   reconcileInterrupted(): number {
@@ -562,6 +568,10 @@ type DbStopGateLease = {
   result_json: string | null;
   result_expires_at: string | null;
 };
+
+function mapEvent(row: DbEvent): JobEvent {
+  return { jobId: row.job_id, seq: row.seq, phase: row.phase, summary: row.summary, createdAt: row.created_at };
+}
 
 function mapJob(row: DbJob): JobRecord {
   return {
