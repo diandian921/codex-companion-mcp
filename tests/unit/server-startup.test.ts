@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { DaemonLock } from "../../src/server/daemon-lock.js";
 import { startDaemon } from "../../src/server/main.js";
+import { removeAfterTests } from "../support/cleanup.js";
 
 test("a synchronous daemon initialization failure releases the state lock", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-startup-failure-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const stateRoot = path.join(root, "state");
   mkdirSync(stateRoot);
   // ArtifactStore expects a directory. A regular file forces a failure after the SQLite store
@@ -18,6 +20,7 @@ test("a synchronous daemon initialization failure releases the state lock", (t) 
 
   assert.throws(() => startDaemon({
     HOME: root,
+    USERPROFILE: root,
     PATH: path.join(root, "no-binaries"),
     CODEX_COMPANION_PROJECT_ROOT: root,
     CODEX_COMPANION_STATE_ROOT: stateRoot,
@@ -26,17 +29,19 @@ test("a synchronous daemon initialization failure releases the state lock", (t) 
     CODEX_COMPANION_PORT: "0"
   }));
 
-  assert.equal(existsSync(path.join(stateRoot, "daemon.lock")), false);
+  // The lock is free again: the next start can take it.
+  DaemonLock.acquire(stateRoot).release();
 });
 
 test("server entry points run when launched through a linked path that contains a space", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion entry "));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   // A directory junction needs no privilege on Windows; elsewhere this is a plain symlink.
   const linked = path.join(root, "linked server");
   symlinkSync(path.join(process.cwd(), "src", "server"), linked, "junction");
   const env = {
     HOME: root,
+    USERPROFILE: root,
     PATH: path.join(root, "no-binaries"),
     CODEX_COMPANION_PROJECT_ROOT: root,
     CODEX_COMPANION_STATE_ROOT: path.join(root, "state"),

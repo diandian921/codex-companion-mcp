@@ -10,15 +10,16 @@ import type { CodexBackend } from "../../src/backend/codex-backend.js";
 import { createCompanionMcpServer } from "../../src/mcp/create-server.js";
 import { createHttpGateway } from "../../src/server/http-gateway.js";
 import { UploadStore } from "../../src/transfer/upload-store.js";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { removeAfterTests } from "../support/cleanup.js";
 
 test("loopback HTTP gateway requires a bearer token and serves MCP", async (t) => {
   const token = "a".repeat(48);
   const reviewOnlyToken = "b".repeat(48);
   const uploadRoot = mkdtempSync(path.join(tmpdir(), "gateway-uploads-"));
-  t.after(() => rmSync(uploadRoot, { recursive: true, force: true }));
+  removeAfterTests(uploadRoot);
   const backend: CodexBackend = {
     async probe() {
       return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" };

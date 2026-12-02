@@ -26,7 +26,7 @@ type Rpc = { result?: Record<string, unknown>; error?: { code: number; message: 
 // declares it, as a client does for a call it is able to follow as a task. The store's clock
 // is the test's, so what a task reports about time can be told apart.
 async function gateway(t: TestContext, task: (request: BackendTaskRequest) => Promise<BackendTaskResult>) {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-native-tasks-")));
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "companion-native-tasks-")));
   const clock = { now: Date.parse("2026-11-01T00:00:00.000Z") };
   const backend: CodexBackend = {
     async probe() {

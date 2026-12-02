@@ -8,10 +8,11 @@ import { JobScheduler } from "../../src/jobs/job-scheduler.js";
 import { JobStore } from "../../src/jobs/job-store.js";
 import { createWorkerExecutor } from "../../src/jobs/worker-supervisor.js";
 import { CompanionError } from "../../src/errors.js";
+import { removeAfterTests } from "../support/cleanup.js";
 
 test("scheduler serializes one repo while allowing two different repos", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-scheduler-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const store = new JobStore(path.join(root, "jobs.sqlite3"));
   t.after(() => store.close());
   const releases = new Map<string, () => void>();
@@ -39,7 +40,7 @@ test("scheduler serializes one repo while allowing two different repos", async (
 
 test("scheduler serializes jobs that resume the same thread across different repos", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-thread-lock-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const store = new JobStore(path.join(root, "jobs.sqlite3"));
   t.after(() => store.close());
   const releases = new Map<string, () => void>();
@@ -64,7 +65,7 @@ test("scheduler serializes jobs that resume the same thread across different rep
 
 test("scheduler honors a token-specific active job limit", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-client-limit-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const store = new JobStore(path.join(root, "jobs.sqlite3"));
   t.after(() => store.close());
   const started: string[] = [];
@@ -86,7 +87,7 @@ test("scheduler honors a token-specific active job limit", async (t) => {
 
 test("scheduler globally serializes transfer attribution across different repos", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-transfer-lock-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const store = new JobStore(path.join(root, "jobs.sqlite3"));
   t.after(() => store.close());
   const started: string[] = [];
@@ -109,7 +110,7 @@ test("scheduler globally serializes transfer attribution across different repos"
 
 test("transfer is a global barrier against ordinary Codex jobs", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-transfer-barrier-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const store = new JobStore(path.join(root, "jobs.sqlite3"));
   t.after(() => store.close());
   const started: string[] = [];
@@ -149,7 +150,7 @@ test("transfer is a global barrier against ordinary Codex jobs", async (t) => {
 
 test("cancel is idempotent for queued and running jobs", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-cancel-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const store = new JobStore(path.join(root, "jobs.sqlite3"));
   t.after(() => store.close());
   const scheduler = new JobScheduler(store, async (_job, signal) => {
@@ -171,7 +172,7 @@ test("cancel is idempotent for queued and running jobs", async (t) => {
 
 test("graceful scheduler shutdown interrupts active jobs and preserves queued jobs", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-shutdown-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const store = new JobStore(path.join(root, "jobs.sqlite3"));
   t.after(() => store.close());
   const scheduler = new JobScheduler(store, async (_job, signal) => {
@@ -192,7 +193,7 @@ test("graceful scheduler shutdown interrupts active jobs and preserves queued jo
 
 test("running thread and turn identifiers survive daemon shutdown", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-runtime-ids-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const store = new JobStore(path.join(root, "jobs.sqlite3"));
   t.after(() => store.close());
   const scheduler = new JobScheduler(store, async (_job, signal, progress) => {
@@ -214,7 +215,7 @@ test("running thread and turn identifiers survive daemon shutdown", async (t) =>
 
 test("worker cancellation terminates the detached worker process group", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-worker-cancel-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const store = new JobStore(path.join(root, "jobs.sqlite3"));
   t.after(() => store.close());
   const scheduler = new JobScheduler(
@@ -243,7 +244,7 @@ test("worker cancellation terminates the detached worker process group", async (
 
 test("worker IPC preserves a coded backend failure in durable Job state", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-worker-error-code-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const store = new JobStore(path.join(root, "jobs.sqlite3"));
   t.after(() => store.close());
   const scheduler = new JobScheduler(store, createWorkerExecutor({
@@ -264,7 +265,7 @@ test("worker IPC preserves a coded backend failure in durable Job state", async 
 
 test("worker IPC delivers a multi-megabyte result intact instead of dropping it on disconnect", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-worker-large-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const store = new JobStore(path.join(root, "jobs.sqlite3"));
   t.after(() => store.close());
   // The worker executor strips env to a whitelist, so the fixture uses its 20 MB default.
@@ -333,7 +334,7 @@ test("worker environment forwards proxy settings but no other daemon variable", 
 
 test("scheduler reports backend execution failures so readiness can be invalidated", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-readiness-invalidate-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const store = new JobStore(path.join(root, "jobs.sqlite3"));
   t.after(() => store.close());
   const failures: unknown[] = [];

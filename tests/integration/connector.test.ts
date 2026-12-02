@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer, type Server } from "node:http";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -12,6 +12,7 @@ import { TokenAuthenticator, hashToken } from "../../src/auth/token-authenticato
 import type { CodexBackend } from "../../src/backend/codex-backend.js";
 import { createCompanionMcpServer } from "../../src/mcp/create-server.js";
 import { createHttpGateway } from "../../src/server/http-gateway.js";
+import { removeAfterTests } from "../support/cleanup.js";
 
 const connectorPath = path.join(process.cwd(), "claude-plugin", "scripts", "connector.mjs");
 
@@ -24,7 +25,7 @@ async function withConnector(
   onLine: (line: Line) => void
 ): Promise<{ stdin: NodeJS.WritableStream; done: Promise<void> }> {
   const root = mkdtempSync(path.join(tmpdir(), "connector-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const tokenFile = path.join(root, "token");
   writeFileSync(tokenFile, "y".repeat(40), { mode: 0o600 });
 
