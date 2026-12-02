@@ -190,6 +190,12 @@ Claude 自行触发的 `delegate-to-codex` skill：当你要求把工作交给 C
 它指导 Claude 选择工具、等待并如实汇报结果。其中只有查看作业状态和结果的工具免确认，
 发起或取消作业仍按常规询问权限。
 
+没有安装本插件的 MCP 客户端只能看到工具。为此 daemon 还能通过 MCP 的 skills 扩展
+（`io.modelcontextprotocol/skills`）直接提供同一份 `delegate-to-codex` 指引，源文件在仓库
+根目录的 `skills/`，正文与插件里那份保持一致（有测试约束），只是不带 Claude Code 专用的
+免确认声明。它默认不提供：仅当 client token 带有 `skills` 能力时才会出现。已装插件的
+Claude Code 不要加这项能力，否则会看到两份相同的 skill。
+
 MCP 工具面还提供：
 
 - `recent_jobs(cwd?, states?, limit?)`：只用于断线后找回当前 client 自己的 Job ID。
@@ -302,6 +308,11 @@ rotate/revoke 会在下一次请求生效，无需重启 daemon。token 文件�
 `host_transfer_path` 只能授予宿主可信 client。容器 client 必须先上传 owner-bound
 transcript，不能让 daemon 代读宿主 `~/.claude/projects`。
 
+`skills` 不放开任何工具，只决定该 client 能否经 MCP 读取 daemon 自带的 skill，例如
+`--capabilities=review,write,skills`（rotate 时要再次带上，否则回到默认能力）。daemon 启动时
+读取一次 `skills/`：其中任何一个 skill 不合规就整体不提供，并在日志里写明原因；运行期间改动
+这些文件后，客户端读取会失败，需重启 daemon。
+
 日志位于 `~/.codex-companion/logs/`，普通日志不记录 token、完整 prompt、源码、
 transcript 或 reasoning。
 
@@ -338,7 +349,7 @@ docker exec cc /home/claude/.npm-global/bin/claude plugin install codex-mcp@code
 最后新开 Claude Code 会话。可以用以下方式确认新增文件确实进入缓存：
 
 ```bash
-docker exec cc test -f /home/claude/.claude/plugins/cache/codex-companion-local/codex-mcp/0.1.3/scripts/local-gateway-url.mjs
+docker exec cc test -f /home/claude/.claude/plugins/cache/codex-companion-local/codex-mcp/0.1.4/scripts/local-gateway-url.mjs
 ```
 
 依赖或 vendored runtime 升级还必须运行：
