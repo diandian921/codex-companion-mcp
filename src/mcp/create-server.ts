@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 
 import type { CodexBackend } from "../backend/codex-backend.js";
@@ -113,8 +113,8 @@ export function createCompanionMcpServer(options: CompanionMcpServerOptions): Mc
     "setup",
     {
       description: "Check the host Codex runtime, authentication, backend, and visible workspace roots.",
-      inputSchema: {},
-      outputSchema: {
+      inputSchema: z.object({}),
+      outputSchema: z.object({
         ready: z.boolean(),
         serverVersion: z.string(),
         codexVersion: z.string(),
@@ -122,7 +122,7 @@ export function createCompanionMcpServer(options: CompanionMcpServerOptions): Mc
         backend: z.literal("app-server"),
         allowedRoots: z.array(z.string()),
         capabilities: z.array(z.string())
-      },
+      }),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -188,13 +188,13 @@ function registerJobTools(
     "stop_gate_acquire",
     {
       description: "Atomically acquire or reuse the durable read-only Codex Stop gate for a Claude session turn.",
-      inputSchema: {
+      inputSchema: z.object({
         cwd: z.string(),
         sessionKey: z.string().regex(/^[a-f0-9]{64}$/),
         fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
         prompt: z.string().min(1).max(50_000)
-      },
-      outputSchema: { job: jobStatusObject, reused: z.boolean() },
+      }),
+      outputSchema: z.object({ job: jobStatusObject, reused: z.boolean() }),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     },
     async (input) => handled(async () => {
@@ -214,7 +214,7 @@ function registerJobTools(
         "blocks and streams progress until the review finishes. When status is terminal and " +
         "resultAvailable is true, call `result` with the same jobId and report that body. Do not " +
         "poll repeatedly or claim that status contains the result.",
-      inputSchema: {
+      inputSchema: z.object({
         cwd: z.string(),
         target: z.discriminatedUnion("type", [
           z.object({ type: z.literal("uncommittedChanges") }),
@@ -224,8 +224,8 @@ function registerJobTools(
         ]),
         model: z.string().optional(),
         shared: z.boolean().optional()
-      },
-      outputSchema: jobStatusShape,
+      }),
+      outputSchema: jobStatusObject,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
     async (input) => handled(async () => {
@@ -251,19 +251,19 @@ function registerJobTools(
         "loop. It only returns early while still running if the wait window elapsed; call again then. " +
         "When it returns a terminal state with resultAvailable true, call `result` with the same jobId. " +
         "Pass waitMs:0 for a single non-blocking check.",
-      inputSchema: {
+      inputSchema: z.object({
         jobId: z.string().uuid(),
         waitMs: z.number().int().min(0).max(600_000).optional(),
         afterSeq: z.number().int().min(0).optional()
-      },
-      outputSchema: { job: jobStatusObject, events: z.array(jobEventObject), nextSeq: z.number() },
+      }),
+      outputSchema: z.object({ job: jobStatusObject, events: z.array(jobEventObject), nextSeq: z.number() }),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     },
-    async ({ jobId, waitMs, afterSeq }, extra) => handled(async () => {
-      const progressToken = extra._meta?.progressToken;
+    async ({ jobId, waitMs, afterSeq }, ctx) => handled(async () => {
+      const progressToken = ctx.mcpReq._meta?.progressToken;
       let progress = 0;
       const notify = (message: string) =>
-        extra.sendNotification({
+        ctx.mcpReq.notify({
           method: "notifications/progress",
           params: { progressToken: progressToken!, progress: ++progress, message }
         });
@@ -318,15 +318,15 @@ function registerJobTools(
         "call `status` once with this jobId — it blocks and streams progress until the job completes " +
         "— then call `result` with the same jobId when status is terminal and resultAvailable is true. " +
         "Report the result body, not the status metadata. Do not poll repeatedly.",
-      inputSchema: {
+      inputSchema: z.object({
         cwd: z.string(),
         prompt: z.string().min(1),
         readOnly: z.boolean().optional(),
         model: z.string().optional(),
         effort: z.string().optional(),
         shared: z.boolean().optional()
-      },
-      outputSchema: jobStatusShape,
+      }),
+      outputSchema: jobStatusObject,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
     },
     async (input) => handled(async () => {
@@ -344,8 +344,8 @@ function registerJobTools(
         "jobId immediately. To deliver the findings with no further user action, call `status` once " +
         "with this jobId — it blocks and streams progress until it finishes — then call `result` " +
         "with the same jobId and report those findings.",
-      inputSchema: { cwd: z.string(), focus: z.string().optional(), model: z.string().optional() },
-      outputSchema: jobStatusShape,
+      inputSchema: z.object({ cwd: z.string(), focus: z.string().optional(), model: z.string().optional() }),
+      outputSchema: jobStatusObject,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
     async (input) => handled(async () => {
@@ -363,13 +363,13 @@ function registerJobTools(
     "resume",
     {
       description: "Continue an owned Codex thread without increasing its original write permissions.",
-      inputSchema: {
+      inputSchema: z.object({
         jobId: z.string().uuid().optional(),
         threadId: z.string().optional(),
         prompt: z.string().min(1),
         readOnly: z.boolean().optional()
-      },
-      outputSchema: jobStatusShape,
+      }),
+      outputSchema: jobStatusObject,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
     },
     async (input) => handled(async () => {
@@ -388,8 +388,8 @@ function registerJobTools(
     "result",
     {
       description: "Return the durable result of an owned terminal Codex job.",
-      inputSchema: { jobId: z.string().uuid() },
-      outputSchema: jobResultShape,
+      inputSchema: z.object({ jobId: z.string().uuid() }),
+      outputSchema: z.object(jobResultShape),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     },
     async ({ jobId }) => handled(() => toJobResultView(service.result(clientId, jobId)))
@@ -399,8 +399,8 @@ function registerJobTools(
     "cancel",
     {
       description: "Cancel an owned queued or running Codex job.",
-      inputSchema: { jobId: z.string().uuid() },
-      outputSchema: { state: z.string(), job: jobStatusObject },
+      inputSchema: z.object({ jobId: z.string().uuid() }),
+      outputSchema: z.object({ state: z.string(), job: jobStatusObject }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }
     },
     async ({ jobId }) => handled(async () => {
@@ -415,8 +415,8 @@ function registerJobTools(
       description:
         "Save an owned Codex job's existing result text (or last captured partial) to an absolute " +
         "path inside the workspace. Use this instead of re-running a job just to produce a file.",
-      inputSchema: { jobId: z.string().uuid(), path: z.string() },
-      outputSchema: { path: z.string(), bytes: z.number() },
+      inputSchema: z.object({ jobId: z.string().uuid(), path: z.string() }),
+      outputSchema: z.object({ path: z.string(), bytes: z.number() }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
     },
     async ({ jobId, path: destination }) => handled(async () => {
@@ -432,14 +432,14 @@ function registerJobTools(
         "Recovery only: list this client's recent Codex jobs (id, kind, status, timestamps) when the " +
         "original job id was lost, e.g. after a disconnect. Never returns prompts, sources, or results, " +
         "and never re-runs a job. Do not use it in normal flows; pass a recovered jobId to status/result/cancel.",
-      inputSchema: {
+      inputSchema: z.object({
         cwd: z.string().optional(),
         states: z
           .array(z.enum(["queued", "running", "completed", "failed", "cancelled", "interrupted"]))
           .optional(),
         limit: z.number().int().min(1).max(100).optional()
-      },
-      outputSchema: {
+      }),
+      outputSchema: z.object({
         jobs: z.array(z.object({
           jobId: z.string(),
           kind: jobToolEnum,
@@ -450,7 +450,7 @@ function registerJobTools(
           updatedAt: z.string(),
           summary: z.string().optional()
         }))
-      },
+      }),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     },
     async (input) => handled(() => service.recentJobs(clientId, {
@@ -468,13 +468,13 @@ function registerJobTools(
         "`nextOffset` until `eof`. Pass encoding \"utf8\" to get the text itself: a chunk holds " +
         "whole characters, at least one, so always read on from `nextOffset`. The default " +
         "\"base64\" returns the exact bytes. Offsets and limit count bytes.",
-      inputSchema: {
+      inputSchema: z.object({
         artifactId: z.string().uuid(),
         offset: z.number().int().min(0).optional(),
         limit: z.number().int().min(1).max(65_536).optional(),
         encoding: z.enum(["base64", "utf8"]).optional()
-      },
-      outputSchema: {
+      }),
+      outputSchema: z.object({
         artifactId: z.string(),
         offset: z.number(),
         nextOffset: z.number(),
@@ -483,7 +483,7 @@ function registerJobTools(
         eof: z.boolean(),
         encoding: z.enum(["base64", "utf8"]),
         data: z.string()
-      },
+      }),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     },
     async ({ artifactId, offset, limit, encoding }) => handled(() => service.artifact(
@@ -499,12 +499,12 @@ function registerJobTools(
     "transfer",
     {
       description: "Import a host Claude transcript path or an owner-bound uploaded transcript into Codex.",
-      inputSchema: {
+      inputSchema: z.object({
         cwd: z.string(),
         sourcePath: z.string().optional(),
         uploadId: z.string().uuid().optional()
-      },
-      outputSchema: jobStatusShape,
+      }),
+      outputSchema: jobStatusObject,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
     async (input) => handled(async () => {
