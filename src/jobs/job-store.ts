@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 
-import Database from "better-sqlite3";
+import { DatabaseSync } from "node:sqlite";
+
 import type { ClientTokenRecord } from "../auth/token-authenticator.js";
 import { CompanionError } from "../errors.js";
 
@@ -58,7 +59,7 @@ const TRANSITIONS: Readonly<Record<JobStatus, readonly JobStatus[]>> = {
 };
 
 export class JobStore {
-  readonly #db: Database.Database;
+  readonly #db: DatabaseSync;
   readonly #resultTtlMs: number;
   readonly #now: () => number;
 
@@ -66,15 +67,31 @@ export class JobStore {
     this.#resultTtlMs = options.resultTtlMs ?? 7 * 24 * 60 * 60 * 1_000;
     this.#now = options.now ?? Date.now;
     mkdirSync(path.dirname(path.resolve(databasePath)), { recursive: true, mode: 0o700 });
-    this.#db = new Database(databasePath);
-    this.#db.pragma("journal_mode = WAL");
-    this.#db.pragma("foreign_keys = ON");
-    this.#db.pragma("busy_timeout = 5000");
+    this.#db = new DatabaseSync(databasePath);
+    this.#db.exec("PRAGMA journal_mode = WAL");
+    this.#db.exec("PRAGMA foreign_keys = ON");
+    this.#db.exec("PRAGMA busy_timeout = 5000");
     this.#migrate();
   }
 
   close(): void {
     this.#db.close();
+  }
+
+  /**
+   * Run `work` as one transaction: all of its writes or, if it throws, none. `work` must not
+   * open another transaction; none of the store's transactions do.
+   */
+  #transaction<T>(work: () => T): T {
+    this.#db.exec("BEGIN");
+    try {
+      const result = work();
+      this.#db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   create(input: {
@@ -95,7 +112,7 @@ export class JobStore {
     input: unknown;
     leaseTtlMs?: number;
   }): { job: JobRecord; reused: boolean; supersededJobId?: string } {
-    return this.#db.transaction(() => {
+    return this.#transaction(() => {
       const nowMs = this.#now();
       const now = new Date(nowMs).toISOString();
       const lease = this.#db.prepare(
@@ -142,14 +159,14 @@ export class JobStore {
           ? { supersededJobId: lease.job_id }
           : {})
       };
-    })();
+    });
   }
 
   pruneExpiredStopGateLeases(now = new Date(this.#now())): number {
-    return this.#db.prepare(
+    return Number(this.#db.prepare(
       `DELETE FROM stop_gate_leases WHERE expires_at <= ? AND job_id IN
        (SELECT job_id FROM jobs WHERE status NOT IN ('queued', 'running'))`
-    ).run(now.toISOString()).changes;
+    ).run(now.toISOString()).changes);
   }
 
   #insertJob(input: {
@@ -301,7 +318,7 @@ export class JobStore {
       errorMessage?: string;
     } = {}
   ): JobRecord {
-    return this.#db.transaction(() => {
+    return this.#transaction(() => {
       const current = this.require(jobId);
       if (!TRANSITIONS[current.status].includes(next)) {
         throw new Error(`Illegal job transition: ${current.status} -> ${next}`);
@@ -338,7 +355,7 @@ export class JobStore {
           jobId
         );
       return this.require(jobId);
-    })();
+    });
   }
 
   updateRuntime(
@@ -365,7 +382,7 @@ export class JobStore {
   appendEvent(jobId: string, phase: string, summary: string): JobEvent {
     const safeSummary = summary.slice(0, 2_000);
     const createdAt = new Date(this.#now()).toISOString();
-    const seq = this.#db.transaction(() => {
+    const seq = this.#transaction(() => {
       this.require(jobId);
       const row = this.#db
         .prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM job_events WHERE job_id = ?")
@@ -376,7 +393,7 @@ export class JobStore {
         )
         .run(jobId, row.seq, phase, safeSummary, createdAt);
       return row.seq;
-    })();
+    });
     return { jobId, seq, phase, summary: safeSummary, createdAt };
   }
 
@@ -405,20 +422,20 @@ export class JobStore {
     const nowMs = this.#now();
     const now = new Date(nowMs).toISOString();
     const resultExpiresAt = new Date(nowMs + this.#resultTtlMs).toISOString();
-    return this.#db
+    return Number(this.#db
       .prepare(
         `UPDATE jobs SET status = 'interrupted', worker_pid = NULL, finished_at = ?,
          result_expires_at = ?, error_code = 'DAEMON_RESTARTED',
          error_message = 'Daemon restarted while the job was running.'
          WHERE status = 'running'`
       )
-      .run(now, resultExpiresAt).changes;
+      .run(now, resultExpiresAt).changes);
   }
 
   pruneExpiredResults(now = new Date(this.#now())): number {
     const cutoff = now.toISOString();
-    return this.#db.transaction(() => {
-      const redacted = this.#db.prepare(
+    return this.#transaction(() => {
+      const redacted = Number(this.#db.prepare(
         `UPDATE jobs SET input_json = NULL, result_json = NULL, partial_result = NULL,
          error_message = NULL
          WHERE result_expires_at IS NOT NULL AND result_expires_at <= ? AND
@@ -426,14 +443,14 @@ export class JobStore {
           error_message IS NOT NULL OR EXISTS (
             SELECT 1 FROM job_events WHERE job_events.job_id = jobs.job_id
           ))`
-      ).run(cutoff).changes;
+      ).run(cutoff).changes);
       this.#db.prepare(
         `DELETE FROM job_events WHERE job_id IN (
            SELECT job_id FROM jobs WHERE result_expires_at IS NOT NULL AND result_expires_at <= ?
          )`
       ).run(cutoff);
       return redacted;
-    })();
+    });
   }
 
   expiredResultJobIds(now = new Date(this.#now())): string[] {
@@ -500,14 +517,14 @@ export class JobStore {
       );
       CREATE INDEX IF NOT EXISTS jobs_owner_created ON jobs(owner_client_id, created_at);
     `);
-    const columns = this.#db.pragma("table_info(jobs)") as Array<{ name: string }>;
+    const columns = this.#db.prepare("PRAGMA table_info(jobs)").all() as Array<{ name: string }>;
     if (!columns.some((column) => column.name === "shared")) {
       this.#db.exec("ALTER TABLE jobs ADD COLUMN shared INTEGER NOT NULL DEFAULT 0");
     }
     if (!columns.some((column) => column.name === "result_expires_at")) {
       this.#db.exec("ALTER TABLE jobs ADD COLUMN result_expires_at TEXT");
     }
-    const clientColumns = this.#db.pragma("table_info(clients)") as Array<{ name: string }>;
+    const clientColumns = this.#db.prepare("PRAGMA table_info(clients)").all() as Array<{ name: string }>;
     if (!clientColumns.some((column) => column.name === "allowed_roots_json")) {
       this.#db.exec("ALTER TABLE clients ADD COLUMN allowed_roots_json TEXT NOT NULL DEFAULT '[]'");
     }
@@ -524,7 +541,7 @@ export class JobStore {
     if (!clientColumns.some((column) => column.name === "profile")) {
       this.#db.exec("ALTER TABLE clients ADD COLUMN profile TEXT NOT NULL DEFAULT 'sandboxed'");
     }
-    this.#db.pragma("user_version = 9");
+    this.#db.exec("PRAGMA user_version = 9");
   }
 }
 
