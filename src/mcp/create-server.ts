@@ -7,6 +7,7 @@ import {
   ProtocolErrorCode,
   type ClientCapabilities
 } from "@modelcontextprotocol/server";
+import type { SkillCatalog } from "@modelcontextprotocol/server/ext/skills";
 import * as z from "zod/v4";
 
 import type { CodexBackend } from "../backend/codex-backend.js";
@@ -38,6 +39,9 @@ export type CompanionMcpServerOptions = {
   capabilities?: ClientCapability[];
   readiness?: ReadinessGate;
   maxActiveJobs?: number;
+  // Skills to offer over MCP. They are attached only for a client whose capabilities include
+  // `skills`.
+  skills?: SkillCatalog;
   // Interval for request-liveness heartbeats sent during a silent `status` long-poll.
   // Must be smaller than the MCP client's inactivity timeout. Defaults to 3s.
   statusHeartbeatMs?: number;
@@ -97,8 +101,9 @@ const SERVER_INSTRUCTIONS = [
     "`adversarial_review`), investigation and implementation tasks (`task`), and follow-ups on " +
     "an earlier Codex thread (`resume`). " +
     "Use these tools when the user asks for Codex, for a second opinion, or for an independent review.",
-  "Every job tool returns a `jobId` at once. Call `status` with that id: it waits and streams " +
-    "progress, and if it returns while the job is still running, call it again. Once the job is " +
+  "Every job tool returns a `jobId` at once. Call `status` with that id and a `waitMs` to wait " +
+    "for the job; while it is still running, call it again with `afterSeq` set to the `nextSeq` " +
+    "it returned. Once the job is " +
     "terminal, call `result` for the answer; `status` never contains it. `cancel` stops a job, " +
     "and `recent_jobs` finds a lost id. If a job tool hands back the finished result itself (a " +
     "client that follows jobs as tasks does this), that result is the answer and nothing is left " +
@@ -118,6 +123,7 @@ export function createCompanionMcpServer(options: CompanionMcpServerOptions): Mc
       ...(options.service ? { capabilities: { extensions: { [TASKS_EXTENSION]: {} } } } : {})
     }
   );
+  if (options.skills && options.capabilities?.includes("skills")) options.skills.attach(server);
   if (options.service) {
     options.service.configureClient(
       options.clientId ?? "local-client",

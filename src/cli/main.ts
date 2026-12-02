@@ -7,7 +7,7 @@ import { renderLaunchAgent } from "../deploy/launch-agent.js";
 import { doctor } from "../server/doctor.js";
 import { ensureClientToken, generateClientToken, revokeClientToken } from "../server/token-cli.js";
 import { parseDaemonConfig } from "../server/config.js";
-import type { ClientCapability } from "../auth/token-authenticator.js";
+import { parseCapabilities } from "../auth/token-authenticator.js";
 import { PROXY_ENV_NAMES } from "../jobs/worker-supervisor.js";
 
 const LABEL = "com.local.codex-companion-mcp";
@@ -41,10 +41,8 @@ async function main(): Promise<void> {
         const [key, raw = ""] = value.split("=", 2);
         return [key, raw];
       }));
-      const capabilities = flags.get("--capabilities")?.split(",").filter(Boolean) as ClientCapability[] | undefined;
-      if (capabilities?.some((value) => !["review", "write", "transfer", "host_transfer_path"].includes(value))) {
-        throw new Error("Invalid capability.");
-      }
+      const capabilityList = flags.get("--capabilities");
+      const capabilities = capabilityList === undefined ? undefined : parseCapabilities(capabilityList);
       console.log(generateClientToken({
         clientId: process.argv[4] ?? "host-claude",
         stateRoot,

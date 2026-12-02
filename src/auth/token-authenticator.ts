@@ -1,6 +1,17 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 
-export type ClientCapability = "review" | "write" | "transfer" | "host_transfer_path";
+// What a client token may allow. `skills` lets the client load the skills this server offers
+// over MCP; a client that gets them from the Claude plugin does not need it.
+export const CLIENT_CAPABILITIES = ["review", "write", "transfer", "host_transfer_path", "skills"] as const;
+export type ClientCapability = (typeof CLIENT_CAPABILITIES)[number];
+
+/** The capabilities named in a comma-separated list, as an operator gives them on a command line. */
+export function parseCapabilities(list: string): ClientCapability[] {
+  const names = list.split(",").filter(Boolean);
+  const known: readonly string[] = CLIENT_CAPABILITIES;
+  if (names.some((name) => !known.includes(name))) throw new Error("Invalid capability.");
+  return names as ClientCapability[];
+}
 export type ClientTokenRecord = {
   clientId: string;
   tokenHash: string;

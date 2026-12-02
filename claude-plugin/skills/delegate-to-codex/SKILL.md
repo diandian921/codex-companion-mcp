@@ -6,9 +6,8 @@ allowed-tools: mcp__plugin_codex-mcp_codex__status, mcp__plugin_codex-mcp_codex_
 
 # Delegating work to Codex
 
-Codex runs on the host, outside this session, through this plugin's `codex` MCP server. Each
-request becomes a job that keeps running after the tool call returns. The tools that only
-observe a job are pre-approved above; starting or changing one asks for permission as usual.
+Codex runs on the host, outside this session, through the Codex Companion MCP server. Each
+request becomes a job that keeps running after the tool call returns.
 
 ## Choose the tool
 
@@ -32,11 +31,13 @@ need, such as findings with file and line or a summary of the edits. Give one jo
 If the tool call hands back the finished result itself, the job was followed for you: report
 that result and skip the steps below. Otherwise the call returns a `jobId`:
 
-1. Call `status` once with the `jobId`. It waits and streams progress; call it again only if it
-   returns while the job is still running.
-2. When the job is terminal and `resultAvailable` is true, call `result` with the same `jobId`.
-   `status` never contains the answer.
-3. If `result` returns an artifact reference, read it with `artifact` and `encoding: "utf8"`, or
+1. Call `status` with the `jobId` and `waitMs: 120000`. It waits for the job and returns its
+   state; `status` never contains the answer.
+2. While the job is still `queued` or `running`, call `status` again, passing the `nextSeq` of
+   the last answer as `afterSeq` so that the call waits for news instead of repeating what you
+   have seen.
+3. When the job is terminal and `resultAvailable` is true, call `result` with the same `jobId`.
+4. If `result` returns an artifact reference, read it with `artifact` and `encoding: "utf8"`, or
    save it into the workspace with `export_result` and read the file.
 
 Report Codex's answer as it stands: keep its findings, file paths and line numbers, and keep

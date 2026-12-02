@@ -1,5 +1,7 @@
 import path from "node:path";
 
+import { loadSkills } from "@modelcontextprotocol/server/ext/skills/node";
+
 import { TokenAuthenticator } from "../auth/token-authenticator.js";
 import { AppServerBackend } from "../backend/app-server/app-server-backend.js";
 import { JobStore } from "../jobs/job-store.js";
@@ -9,7 +11,7 @@ import { createCompanionMcpServer } from "../mcp/create-server.js";
 import { WorkspacePolicy } from "../policy/workspace-policy.js";
 import { CompanionService } from "../service/companion-service.js";
 import { UploadStore } from "../transfer/upload-store.js";
-import { createHttpGateway } from "./http-gateway.js";
+import { createHttpGateway, logLine } from "./http-gateway.js";
 import { ArtifactStore } from "../artifacts/artifact-store.js";
 import { ReadinessGate } from "../backend/readiness-gate.js";
 import { DaemonLock } from "./daemon-lock.js";
@@ -85,12 +87,19 @@ export function startDaemon(env: NodeJS.ProcessEnv = process.env) {
         }
       })
     });
+    // The skills this daemon offers over MCP: all of them or, if one is not valid, none. Without
+    // them it still serves its tools.
+    const skills = loadSkills(path.join(projectRoot, "skills"), { strict: true }).catch((error: unknown) => {
+      console.error(`Skills are not offered: ${logLine(error)}`);
+      return undefined;
+    });
     const app = createHttpGateway({
       authenticator: new TokenAuthenticator(() => store.listClients()),
       uploadStore,
       getReadiness: () => readiness.snapshot(),
-      createServer: (client) =>
-        createCompanionMcpServer({
+      createServer: async (client) => {
+        const catalog = await skills;
+        return createCompanionMcpServer({
           backend,
           readiness,
           publicRoots: client.allowedRoots?.length ? client.allowedRoots : publicRoots,
@@ -98,8 +107,10 @@ export function startDaemon(env: NodeJS.ProcessEnv = process.env) {
           clientId: client.clientId,
           capabilities: client.capabilities ?? [],
           maxActiveJobs: client.maxActiveJobs ?? 1,
-          statusMaxWaitMs: config.statusMaxWaitMs
-        })
+          statusMaxWaitMs: config.statusMaxWaitMs,
+          ...(catalog ? { skills: catalog } : {})
+        });
+      }
     });
     const { host, port } = config;
     const listener = app.listen(port, host, () => {
