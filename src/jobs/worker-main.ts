@@ -6,13 +6,14 @@ import type { JobRecord } from "./job-store.js";
 import type { WorkerBackendConfig } from "./worker-supervisor.js";
 import { workspaceFingerprint } from "./workspace-fingerprint.js";
 import { classifyError } from "../errors.js";
+import { stopProcessTree } from "../platform/process-tree.js";
 
 type RunMessage = { type: "run"; job: JobRecord; backend: WorkerBackendConfig };
 
 const controller = new AbortController();
 let disconnectKillTimer: NodeJS.Timeout | undefined;
 // True once we begin our own teardown, so our deliberate process.disconnect() is not mistaken
-// for the daemon dying and does not arm the process-group SIGKILL below.
+// for the daemon dying and does not arm the kill of our own process tree below.
 let finishing = false;
 
 process.on("message", (raw: RunMessage | { type: "cancel" }) => {
@@ -23,10 +24,11 @@ process.once("disconnect", () => {
   controller.abort(new Error("Daemon IPC disconnected."));
   disconnectKillTimer = setTimeout(() => {
     try {
-      process.kill(-process.pid, "SIGKILL");
+      if (stopProcessTree(process.pid, true)) return;
     } catch {
-      process.kill(process.pid, "SIGKILL");
+      // Fall through: at least this process must not outlive the daemon.
     }
+    process.kill(process.pid, "SIGKILL");
   }, 4_000);
 });
 
