@@ -29,7 +29,17 @@ const maxPendingBytes = positiveIntegerEnv(
   64 * 1024 * 1024
 );
 
+// Requests still waiting for the gateway, by JSON-RPC id, each with the way to give it up.
+const inFlight = new Map();
+// Thrown by a request the client itself gave up; such a request gets no answer.
+const DROPPED = Symbol("dropped by the client");
+
 const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+// The client is gone once its side of the pipe closes: nothing can be delivered any more, so
+// open requests (a subscription stream never ends by itself) are given up and the process exits.
+input.on("close", () => {
+  for (const drop of inFlight.values()) drop();
+});
 input.on("line", (line) => {
   if (!line.trim()) return;
   let request;
@@ -39,7 +49,11 @@ input.on("line", (line) => {
     emitError(null, `Invalid JSON-RPC input: ${error.message}`);
     return;
   }
+  // Each message travels as its own HTTP request, so the gateway cannot connect a cancellation
+  // to the request it names. Giving up that request here closes its connection, which does.
+  if (request?.method === "notifications/cancelled") inFlight.get(request.params?.requestId)?.();
   void forward(line, request).catch((error) => {
+    if (error === DROPPED) return;
     emitError(request?.id ?? null, `Codex Companion unavailable: ${error.message}`);
     if (request?.method === "initialize") {
       process.exitCode = 1;
@@ -48,8 +62,26 @@ input.on("line", (line) => {
   });
 });
 
-async function forward(line) {
+async function forward(line, request) {
   const controller = new AbortController();
+  let dropped = false;
+  const tracked = request?.id !== undefined && request?.method !== undefined;
+  if (tracked) {
+    inFlight.set(request.id, () => {
+      dropped = true;
+      controller.abort();
+    });
+  }
+  try {
+    return await exchange(line, request, controller);
+  } catch (error) {
+    throw dropped ? DROPPED : error;
+  } finally {
+    if (tracked) inFlight.delete(request.id);
+  }
+}
+
+async function exchange(line, request, controller) {
   let reason = "";
   const abort = (why) => { reason = why; controller.abort(); };
 
@@ -71,7 +103,8 @@ async function forward(line) {
         headers: {
           authorization: `Bearer ${token}`,
           accept: "application/json, text/event-stream",
-          "content-type": "application/json"
+          "content-type": "application/json",
+          ...envelopeHeaders(request)
         },
         body: line,
         signal: controller.signal
@@ -87,7 +120,12 @@ async function forward(line) {
     const contentType = response.headers.get("content-type") ?? "";
     if (!contentType.includes("text/event-stream")) {
       const body = await response.text();
-      if (!response.ok) throw new Error(`gateway returned HTTP ${response.status}: ${body.slice(0, 500)}`);
+      // A protocol error arrives as a JSON-RPC error under an HTTP error status; it is the
+      // answer to this request and goes to the client as it is. Anything else is the gateway
+      // failing.
+      if (!response.ok && !isJsonRpcError(body)) {
+        throw new Error(`gateway returned HTTP ${response.status}: ${body.slice(0, 500)}`);
+      }
       emit(body);
       return;
     }
@@ -100,17 +138,24 @@ async function forward(line) {
     // Incremental SSE: decode and forward each event the moment it completes, keeping only the
     // trailing partial event in memory so a 30-minute call never accumulates full SSE history.
     armInactivity();
+    // The gateway's transport keeps every stream warm with comment frames. They show that the
+    // connection lives, not that the request makes progress, so only real events (and one
+    // still arriving) count as activity. A subscription is the exception: it is meant to stay
+    // quiet until something changes.
+    const quietByDesign = request?.method === "subscriptions/listen";
     const decoder = new TextDecoder("utf8");
     let pending = "";
     try {
       for await (const chunk of response.body) {
-        armInactivity();
+        let active = quietByDesign;
         pending += decoder.decode(chunk, { stream: true });
         let boundary;
         while ((boundary = nextBoundary(pending)).index >= 0) {
-          emitSseEvent(pending.slice(0, boundary.index));
+          if (emitSseEvent(pending.slice(0, boundary.index))) active = true;
           pending = pending.slice(boundary.index + boundary.length);
         }
+        if (pending !== "" && !pending.startsWith(":")) active = true;
+        if (active) armInactivity();
         // Bound only the unfinished record. One network chunk may legitimately contain many
         // complete small events and must be drained before applying the single-event limit.
         if (Buffer.byteLength(pending) > maxPendingBytes) {
@@ -145,6 +190,52 @@ function emitSseEvent(rawEvent) {
     .map((row) => row.slice(5).replace(/^ /, ""))
     .join("\n");
   if (data) emit(data);
+  return Boolean(data);
+}
+
+// Which field of a request's params the Mcp-Name header repeats, per method. The table is the
+// protocol's (SEP-2243, with the task methods of the tasks extension); the MCP SDK keeps the
+// same one as MCP_NAME_HEADER_SOURCE, and a gateway built on it rejects a request whose header
+// is missing.
+const NAME_HEADER_SOURCE = {
+  "tools/call": "name",
+  "prompts/get": "name",
+  "resources/read": "uri",
+  "tasks/get": "taskId",
+  "tasks/update": "taskId",
+  "tasks/cancel": "taskId"
+};
+
+// The 2026-07-28 protocol revision puts its version in every message and requires an HTTP
+// request to repeat it, with the method and the name it addresses, in headers. A message of an
+// earlier revision carries no such envelope and gets no extra headers.
+function envelopeHeaders(request) {
+  const version = request?.params?._meta?.["io.modelcontextprotocol/protocolVersion"];
+  if (typeof version !== "string" || typeof request.method !== "string") return {};
+  const field = Object.hasOwn(NAME_HEADER_SOURCE, request.method) ? NAME_HEADER_SOURCE[request.method] : undefined;
+  const name = field === undefined ? undefined : request.params[field];
+  return {
+    "mcp-protocol-version": version,
+    "mcp-method": request.method,
+    ...(typeof name === "string" ? { "mcp-name": headerValue(name) } : {})
+  };
+}
+
+// A header value must be plain ASCII without surrounding whitespace; the revision wraps
+// anything else, and anything that already looks wrapped, as base64 of its UTF-8 bytes.
+function headerValue(value) {
+  const plain = value !== "" && value === value.trim() && /^[\t\x20-\x7e]*$/.test(value) &&
+    !(value.startsWith("=?base64?") && value.endsWith("?="));
+  return plain ? value : `=?base64?${Buffer.from(value, "utf8").toString("base64")}?=`;
+}
+
+function isJsonRpcError(body) {
+  try {
+    const message = JSON.parse(body);
+    return message?.jsonrpc === "2.0" && typeof message.error === "object" && message.error !== null;
+  } catch {
+    return false;
+  }
 }
 
 function emitError(id, message) {
