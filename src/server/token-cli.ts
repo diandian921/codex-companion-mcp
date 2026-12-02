@@ -5,6 +5,7 @@ import path from "node:path";
 
 import {
   hashToken,
+  parseCapabilities,
   type ClientCapability,
   type ClientTokenRecord
 } from "../auth/token-authenticator.js";
@@ -199,7 +200,7 @@ function samePolicy(
 if (isMainModule(import.meta.url)) {
   const clientId = process.argv[2];
   if (!clientId) {
-    throw new Error("Usage: token-cli <client-id> [token-file] [--roots=a,b] [--capabilities=review,write,transfer] [--max-active=1]");
+    throw new Error("Usage: token-cli <client-id> [token-file] [--roots=a,b] [--capabilities=review,write,transfer,skills] [--max-active=1]");
   }
   const tokenFileArg = process.argv[3] && !process.argv[3].startsWith("--") ? process.argv[3] : undefined;
   const flagArgs = process.argv.slice(tokenFileArg ? 4 : 3);
@@ -207,10 +208,8 @@ if (isMainModule(import.meta.url)) {
     const [key, raw = ""] = value.split("=", 2);
     return [key, raw];
   }));
-  const capabilities = flags.get("--capabilities")?.split(",").filter(Boolean) as ClientCapability[] | undefined;
-  if (capabilities?.some((value) => !["review", "write", "transfer", "host_transfer_path"].includes(value))) {
-    throw new Error("Invalid capability.");
-  }
+  const capabilityList = flags.get("--capabilities");
+  const capabilities = capabilityList === undefined ? undefined : parseCapabilities(capabilityList);
   const result = generateClientToken({
     clientId,
     ...(tokenFileArg ? { tokenFile: tokenFileArg } : {}),
