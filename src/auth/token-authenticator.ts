@@ -12,6 +12,20 @@ export function parseCapabilities(list: string): ClientCapability[] {
   if (names.some((name) => !known.includes(name))) throw new Error("Invalid capability.");
   return names as ClientCapability[];
 }
+// How far a client is trusted. A `sandboxed` client, such as one in a container, reaches the
+// workspace through the roots it was given and gets a Codex that shares nothing with the host
+// but its sign-in. A `local` client is the host user's own: it names host directories as
+// they are and gets the host's Codex, configuration included.
+export const CLIENT_PROFILES = ["sandboxed", "local"] as const;
+export type ClientProfile = (typeof CLIENT_PROFILES)[number];
+
+/** The profile named on a command line. */
+export function parseProfile(name: string): ClientProfile {
+  const known: readonly string[] = CLIENT_PROFILES;
+  if (!known.includes(name)) throw new Error("Invalid profile.");
+  return name as ClientProfile;
+}
+
 export type ClientTokenRecord = {
   clientId: string;
   tokenHash: string;
@@ -20,6 +34,8 @@ export type ClientTokenRecord = {
   capabilities?: ClientCapability[];
   allowedRoots?: string[];
   maxActiveJobs?: number;
+  // Absent on records written before profiles existed: those clients are sandboxed.
+  profile?: ClientProfile;
 };
 
 export type ClientRecordSource = ClientTokenRecord[] | (() => ClientTokenRecord[]);

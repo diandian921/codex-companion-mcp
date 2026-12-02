@@ -12,6 +12,7 @@ import type {
   BackendTaskResult,
   BackendTransferRequest,
   BackendTransferResult,
+  CodexHome,
   CodexBackend
 } from "../codex-backend.js";
 import { ensureIsolatedCodexHome } from "./isolated-codex-home.js";
@@ -125,7 +126,7 @@ export class AppServerBackend implements CodexBackend {
     );
   }
 
-  async probe(): Promise<BackendProbe> {
+  async probe(options: { codexHome?: CodexHome } = {}): Promise<BackendProbe> {
     const version = this.#readCodexVersion();
     if (!version.available) {
       return {
@@ -139,7 +140,7 @@ export class AppServerBackend implements CodexBackend {
 
     try {
       const vendor = await this.#loadVendorModule();
-      const auth = await vendor.getCodexAuthStatus(this.#probeCwd, { env: this.#isolatedEnv() });
+      const auth = await vendor.getCodexAuthStatus(this.#probeCwd, { env: this.#codexEnv(options.codexHome) });
       return {
         available: auth.available,
         authenticated: auth.loggedIn,
@@ -162,7 +163,7 @@ export class AppServerBackend implements CodexBackend {
     const vendor = await this.#loadVendorModule();
     const result = await callVendor("review", () => vendor.runAppServerReview(request.cwd, {
       target: request.target,
-      env: this.#isolatedEnv(),
+      env: this.#codexEnv(request.codexHome),
       ...(request.model ? { model: request.model } : {}),
       ...(request.signal ? { signal: request.signal } : {}),
       ...(request.onProgress
@@ -194,7 +195,7 @@ export class AppServerBackend implements CodexBackend {
       prompt: request.prompt,
       sandbox: request.readOnly ? "read-only" : "workspace-write",
       persistThread: true,
-      env: this.#isolatedEnv(),
+      env: this.#codexEnv(request.codexHome),
       ...(request.resumeThreadId ? { resumeThreadId: request.resumeThreadId } : {}),
       ...(request.model ? { model: request.model } : {}),
       ...(request.effort ? { effort: request.effort } : {}),
@@ -222,7 +223,7 @@ export class AppServerBackend implements CodexBackend {
     const vendor = await this.#loadVendorModule();
     const result = await callVendor("transfer", () => vendor.importExternalAgentSession(request.cwd, {
       sourcePath: request.sourcePath,
-      env: this.#isolatedEnv(),
+      env: this.#codexEnv(request.codexHome),
       ...(request.signal ? { signal: request.signal } : {}),
       ...(request.onProgress
         ? { onProgress: (event: string | VendorProgressEvent) => request.onProgress?.(normalizeProgress(event)) }
@@ -259,6 +260,13 @@ export class AppServerBackend implements CodexBackend {
       version: match?.[1] ?? "unknown",
       detail: output || "Codex returned no version output"
     };
+  }
+
+  #codexEnv(home: CodexHome = "isolated"): NodeJS.ProcessEnv {
+    // The host's own Codex, as the host user would run it. The home is named outright so that
+    // the run does not depend on what the daemon happened to inherit.
+    if (home === "host") return { ...this.#env, CODEX_HOME: this.#hostCodexHome };
+    return this.#isolatedEnv();
   }
 
   #isolatedEnv(): NodeJS.ProcessEnv {

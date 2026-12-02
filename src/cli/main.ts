@@ -7,7 +7,7 @@ import { renderLaunchAgent, writeLaunchAgent } from "../deploy/launch-agent.js";
 import { doctor } from "../server/doctor.js";
 import { ensureClientToken, generateClientToken, revokeClientToken } from "../server/token-cli.js";
 import { parseDaemonConfig } from "../server/config.js";
-import { parseCapabilities } from "../auth/token-authenticator.js";
+import { parseCapabilities, parseProfile } from "../auth/token-authenticator.js";
 import { PROXY_ENV_NAMES } from "../jobs/worker-supervisor.js";
 
 const LABEL = "com.local.codex-companion-mcp";
@@ -27,7 +27,7 @@ async function main(): Promise<void> {
     case "logs": printLogs(); return;
     case "doctor": console.log(JSON.stringify(await doctor(), null, 2)); return;
     case "token":
-      const { stateRoot } = parseDaemonConfig();
+      const { stateRoot, hostRoot } = parseDaemonConfig();
       if (subcommand === "revoke") {
         const clientId = process.argv[4];
         if (!clientId) throw new Error("Use token revoke <client-id>.");
@@ -49,7 +49,9 @@ async function main(): Promise<void> {
         ...(tokenFile ? { tokenFile } : {}),
         ...(capabilities ? { capabilities } : {}),
         ...(flags.get("--roots") ? { allowedRoots: flags.get("--roots")!.split(",").filter(Boolean) } : {}),
-        ...(flags.get("--max-active") ? { maxActiveJobs: Number(flags.get("--max-active")) } : {})
+        ...(flags.get("--max-active") ? { maxActiveJobs: Number(flags.get("--max-active")) } : {}),
+        ...(flags.get("--profile") ? { profile: parseProfile(flags.get("--profile")!) } : {}),
+        workspaceRoot: hostRoot
       }));
       return;
     default: throw new Error("Usage: codex-companion install|uninstall|start|stop|restart|status|logs|doctor|token");

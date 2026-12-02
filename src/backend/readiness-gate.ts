@@ -20,7 +20,7 @@ export type ReadinessGateOptions = {
 };
 
 export class ReadinessGate {
-  readonly #backend: CodexBackend;
+  readonly #backend: Pick<CodexBackend, "probe">;
   readonly #supportedVersions: string[];
   readonly #mode: CompatibilityMode;
   readonly #readyTtlMs: number;
@@ -31,7 +31,7 @@ export class ReadinessGate {
   #updatedAt = Number.NEGATIVE_INFINITY;
 
   constructor(
-    backend: CodexBackend,
+    backend: Pick<CodexBackend, "probe">,
     supportedVersions: string | string[] = "0.144.1",
     options: ReadinessGateOptions = {}
   ) {
