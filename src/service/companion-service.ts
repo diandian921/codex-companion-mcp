@@ -270,6 +270,17 @@ export class CompanionService {
     return this.#owned(ownerClientId, jobId);
   }
 
+  /** The latest progress event of an owned job, if it has reported any. */
+  latestEvent(ownerClientId: string, jobId: string): JobEvent | undefined {
+    this.#owned(ownerClientId, jobId);
+    return this.#store.lastEvent(jobId);
+  }
+
+  /** How long a finished job's result stays available. */
+  get resultRetentionMs(): number {
+    return this.#store.resultTtlMs;
+  }
+
   // Save an existing owned Job's result text (or last partial) into the workspace, so a report
   // that already exists in durable state never needs a rerun just to land on disk. Owner-scoped
   // and constrained to the client's allowed roots by the same workspace policy as every task.
