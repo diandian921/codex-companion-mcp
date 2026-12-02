@@ -1,8 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { toNodeHandler } from "@modelcontextprotocol/node";
+import { createMcpHandler, type AuthInfo, type McpServer } from "@modelcontextprotocol/server";
 
 import type { TokenAuthenticator } from "../auth/token-authenticator.js";
 import type { ClientTokenRecord } from "../auth/token-authenticator.js";
@@ -22,6 +21,27 @@ export function createHttpGateway(options: {
   uploadStore?: UploadStore;
   getReadiness?: () => ReadinessState | undefined;
 }): Server {
+  // The SDK handler serves the current protocol revision and, statelessly, the earlier ones,
+  // building one server per request. It never authenticates: the client this gateway verified
+  // reaches the factory as pass-through auth information.
+  const handler = createMcpHandler(
+    (ctx) => {
+      const client = ctx.authInfo?.extra?.client as ClientTokenRecord | undefined;
+      if (!client) throw new Error("An MCP request reached the server factory without an authenticated client.");
+      return options.createServer(client);
+    },
+    {
+      // Always answer as a stream. Left to choose, the handler holds a current-revision
+      // response back until the tool has something to say, and a client would have to count a
+      // silent tool's thinking time against its connect timeout.
+      responseMode: "sse",
+      onerror: (error) => console.error(`codex-companion-mcp MCP handler: ${logLine(error)}`)
+    }
+  );
+  const serveMcp = toNodeHandler(handler, {
+    onerror: (error) => console.error(`codex-companion-mcp MCP adapter: ${logLine(error)}`)
+  });
+
   const route = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const rejected = hostRejection(req.headers.host) ?? originRejection(req.headers.origin);
     if (rejected) {
@@ -67,24 +87,13 @@ export function createHttpGateway(options: {
     } catch {
       return reply(res, 400, { jsonrpc: "2.0", error: { code: -32700, message: "Parse error" }, id: null });
     }
-    const server = options.createServer(client);
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined } as never);
-    try {
-      await server.connect(transport as unknown as Transport);
-      await transport.handleRequest(req, res, body);
-    } catch (error) {
-      logFailure(req, error);
-      if (!res.headersSent) {
-        reply(res, 500, {
-          jsonrpc: "2.0",
-          id: null,
-          error: { code: -32603, message: error instanceof Error ? error.message : "Internal error" }
-        });
-      }
-    } finally {
-      await transport.close().catch(() => undefined);
-      await server.close().catch(() => undefined);
-    }
+    // The bearer token itself stays behind: the factory needs the client record, not the secret.
+    const auth: AuthInfo = { token: "", clientId: client.clientId, scopes: [], extra: { client } };
+    (req as IncomingMessage & { auth?: AuthInfo }).auth = auth;
+    // IncomingMessage declares its optional members as `T | undefined`, which the adapter's
+    // structural request type does not spell out under exactOptionalPropertyTypes.
+    sendHeadersAtOnce(res);
+    await serveMcp(req as Parameters<typeof serveMcp>[0], res, body);
   };
 
   const upload = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -101,13 +110,37 @@ export function createHttpGateway(options: {
     }
   };
 
-  return createServer((req, res) => {
+  const server = createServer((req, res) => {
     void route(req, res).catch((error: unknown) => {
       logFailure(req, error);
       if (res.headersSent) return void res.destroy();
       reply(res, 500, { error: "internal_error", message: error instanceof Error ? error.message : "Internal error" });
     });
   });
+  // A subscription stream of the current revision stays open for as long as its client lives,
+  // and a listener only finishes closing once its connections have ended. So closing the
+  // gateway first ends the handler's exchanges; waiting for "close" to do it would wait forever.
+  const closeListener = server.close.bind(server);
+  server.close = (callback) => {
+    // Once the streams have ended their connections sit idle; drop those too, or the
+    // listener waits out each one's keep-alive.
+    void handler.close().finally(() => server.closeIdleConnections());
+    return closeListener(callback);
+  };
+  return server;
+}
+
+/**
+ * Send the response headers as soon as they are set instead of with the first body chunk, so
+ * the client learns that the gateway accepted the request before the tool produces anything.
+ */
+function sendHeadersAtOnce(res: ServerResponse): void {
+  const writeHead = res.writeHead.bind(res) as (...args: unknown[]) => ServerResponse;
+  res.writeHead = ((...args: unknown[]) => {
+    const written = writeHead(...args);
+    res.flushHeaders();
+    return written;
+  }) as typeof res.writeHead;
 }
 
 /**
@@ -125,8 +158,16 @@ function routePath(target: string | undefined): string | undefined {
 
 /** One line per failed request; the message only, never the request body or its headers. */
 function logFailure(req: IncomingMessage, error: unknown): void {
+  console.error(`codex-companion-mcp ${req.method} ${routePath(req.url) ?? "?"} failed: ${logLine(error)}`);
+}
+
+/**
+ * An error message as one bounded log line. Messages can quote what a client sent (a tool
+ * name, a task id), so line breaks and length are not left to the client.
+ */
+function logLine(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
-  console.error(`codex-companion-mcp ${req.method} ${routePath(req.url) ?? "?"} failed: ${message}`);
+  return message.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 300);
 }
 
 /** Why the Host header is not acceptable, or undefined when it names an allowed host. */

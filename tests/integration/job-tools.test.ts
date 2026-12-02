@@ -6,8 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
 
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 
 import type { CodexBackend } from "../../src/backend/codex-backend.js";
 import { JobStore } from "../../src/jobs/job-store.js";
@@ -92,7 +91,6 @@ test("review returns quickly and status/result survive the original MCP call", a
   const progressMessages: string[] = [];
   const running = await client.callTool(
     { name: "status", arguments: { jobId, waitMs: 1_000, afterSeq: 0 } },
-    undefined,
     { onprogress: (progress) => progressMessages.push(String(progress.message)) }
   );
   const runningBody = running.structuredContent as {
@@ -949,7 +947,6 @@ test("one status call blocks through progress events to terminal instead of retu
   // Single status call, no waitMs: it must wait past the "working" event to the terminal state.
   const result = await client.callTool(
     { name: "status", arguments: { jobId } },
-    undefined,
     { onprogress: (progress) => messages.push(String(progress.message)) }
   );
   assert.equal((result.structuredContent as { job: { status: string } }).job.status, "completed");
@@ -1001,7 +998,6 @@ test("a silent status long-poll still emits liveness heartbeats on the same requ
   const messages: string[] = [];
   const result = await client.callTool(
     { name: "status", arguments: { jobId, waitMs: 300, afterSeq: 0 } },
-    undefined,
     { onprogress: (progress) => messages.push(String(progress.message)) }
   );
   assert.equal((result.structuredContent as { job: { status: string } }).job.status, "running");

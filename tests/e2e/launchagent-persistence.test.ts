@@ -5,9 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 
 import { JobStore } from "../../src/jobs/job-store.js";
 
@@ -36,7 +34,7 @@ test("LaunchAgent restart interrupts running jobs and preserves completed result
   await client.connect(new StreamableHTTPClientTransport(
     new URL("http://127.0.0.1:47831/mcp"),
     { requestInit: { headers: { Authorization: `Bearer ${token}` } } }
-  ) as unknown as Transport);
+  ));
   const status = await client.callTool({ name: "status", arguments: { jobId: interrupted.jobId } });
   assert.equal((status.structuredContent as { job: { status: string } }).job.status, "interrupted");
   const result = await client.callTool({ name: "result", arguments: { jobId: completed.jobId } });

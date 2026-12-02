@@ -6,9 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 
 import { startDaemon } from "../../src/server/main.js";
 import { generateClientToken } from "../../src/server/token-cli.js";
@@ -130,7 +128,7 @@ async function connect(url: URL, token: string, name: string): Promise<Client> {
   const transport = new StreamableHTTPClientTransport(url, {
     requestInit: { headers: { Authorization: `Bearer ${token}` } }
   });
-  await client.connect(transport as unknown as Transport);
+  await client.connect(transport);
   return client;
 }
 
