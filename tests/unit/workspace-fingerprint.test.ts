@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 import { workspaceFingerprint } from "../../src/jobs/workspace-fingerprint.js";
+import { removeAfterTests } from "../support/cleanup.js";
 
 test("workspace fingerprint changes when dirty contents change without changing porcelain status", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-fingerprint-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   git(root, ["init", "-q"]);
   git(root, ["config", "user.email", "test@example.invalid"]);
   git(root, ["config", "user.name", "Test"]);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -9,12 +9,13 @@ import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 
 import { AppServerBackend } from "../../src/backend/app-server/app-server-backend.js";
 import { createCompanionMcpServer } from "../../src/mcp/create-server.js";
+import { removeAfterTests } from "../support/cleanup.js";
 
 const runReal = process.env.RUN_REAL_CODEX_E2E === "1";
 
 test("setup reuses the authenticated host Codex App Server", { skip: !runReal }, async (t) => {
   const runtimeCodexHome = mkdtempSync(path.join(tmpdir(), "codex-companion-home-"));
-  t.after(() => rmSync(runtimeCodexHome, { recursive: true, force: true }));
+  removeAfterTests(runtimeCodexHome);
   const backend = new AppServerBackend({
     projectRoot: process.cwd(),
     probeCwd: "/Users/your-user/workspace",
@@ -46,7 +47,7 @@ test(
   { skip: !runReal, timeout: 180_000 },
   async (t) => {
   const repo = mkdtempSync(path.join(tmpdir(), "codex-companion-review-"));
-  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  removeAfterTests(repo);
 
   execFileSync("git", ["init", "-q"], { cwd: repo });
   execFileSync("git", ["config", "user.name", "Codex Companion Test"], { cwd: repo });

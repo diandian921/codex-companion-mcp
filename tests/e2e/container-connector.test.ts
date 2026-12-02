@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { Client } from "@modelcontextprotocol/client";
+import { removeAfterTests } from "../support/cleanup.js";
 
 test("cc container connector reaches the host daemon without Codex credentials", {
   skip: process.env.RUN_CONTAINER_E2E !== "1",
@@ -14,7 +15,7 @@ test("cc container connector reaches the host daemon without Codex credentials",
   const projectRoot = process.cwd();
   assert.match(projectRoot, /^\/Users\/[^/]+\/workspace\//);
   const fixture = mkdtempSync(path.join(projectRoot, ".cc-connector-e2e-"));
-  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  removeAfterTests(fixture);
   writeFileSync(path.join(fixture, "marker.txt"), "BEFORE\n");
   execFileSync("git", ["init", "-q"], { cwd: fixture });
   execFileSync("git", ["config", "user.name", "Companion E2E"], { cwd: fixture });

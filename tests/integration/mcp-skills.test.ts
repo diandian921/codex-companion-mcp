@@ -86,7 +86,7 @@ async function stateless(url: URL, token: string, method: string, params: Record
 // loaded once and handed to the server built for each request.
 async function gateway(t: TestContext) {
   const skills = await loadSkills(path.join(repoRoot, "skills"), { strict: true });
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-mcp-skills-")));
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "companion-mcp-skills-")));
   const store = new JobStore(path.join(root, "jobs.sqlite3"));
   const service = new CompanionService({
     backend,
@@ -242,7 +242,7 @@ test("the skill served over MCP and the plugin's copy give the same guidance", (
 });
 
 test("the daemon offers the skills it ships to a client whose token was created for them", async (t) => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-daemon-skills-")));
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "companion-daemon-skills-")));
   const stateRoot = path.join(root, "state");
   let running: ReturnType<typeof startDaemon> | undefined;
   t.after(async () => {

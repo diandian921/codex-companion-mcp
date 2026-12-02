@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 import { JobStore } from "../../src/jobs/job-store.js";
 import { ArtifactStore } from "../../src/artifacts/artifact-store.js";
+import { removeAfterTests } from "../support/cleanup.js";
 
 test("job store persists legal transitions, events, and results", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-jobs-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const dbPath = path.join(root, "jobs.sqlite3");
   const store = new JobStore(dbPath);
   t.after(() => store.close());
@@ -37,7 +38,7 @@ test("job store persists legal transitions, events, and results", (t) => {
 
 test("partial result is persisted, mapped, bounded to its tail, and pruned with the result", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-partial-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const store = new JobStore(path.join(root, "jobs.sqlite3"), { resultTtlMs: 1 });
   t.after(() => store.close());
   const job = store.create({ ownerClientId: "a", tool: "task", repoRoot: "/repo" });
@@ -63,7 +64,7 @@ test("partial result is persisted, mapped, bounded to its tail, and pruned with 
 
 test("startup reconciliation marks running jobs interrupted and preserves queued jobs", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-reconcile-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   let now = 1_000;
   const store = new JobStore(path.join(root, "jobs.sqlite3"), {
     now: () => now,
@@ -97,7 +98,7 @@ test("startup reconciliation marks running jobs interrupted and preserves queued
 
 test("client records persist allowed roots and per-client concurrency", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-client-policy-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const store = new JobStore(path.join(root, "jobs.sqlite3"));
   t.after(() => store.close());
   store.upsertClient({
@@ -120,7 +121,7 @@ test("client records persist allowed roots and per-client concurrency", (t) => {
 
 test("Stop gate leases atomically reuse active and matching completed Jobs", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-stop-gate-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   let now = 1_000;
   const store = new JobStore(path.join(root, "jobs.sqlite3"), { now: () => now });
   t.after(() => store.close());
@@ -171,7 +172,7 @@ test("Stop gate leases atomically reuse active and matching completed Jobs", (t)
 
 test("an active Stop gate lease survives closing and reopening SQLite", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-stop-gate-restart-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const dbPath = path.join(root, "jobs.sqlite3");
   const input = {
     ownerClientId: "cc",

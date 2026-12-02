@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 import { WorkspacePolicy } from "../../src/policy/workspace-policy.js";
+import { removeAfterTests } from "../support/cleanup.js";
 
 test("maps a container workspace path to its canonical host path", () => {
   const hostRoot = process.cwd();
@@ -23,7 +24,7 @@ test("accepts its own canonical host path for persisted-job resume", (t) => {
   const temp = mkdtempSync(path.join(tmpdir(), "codex-companion-resume-path-"));
   const root = path.join(temp, "workspace");
   mkdirSync(root);
-  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  removeAfterTests(temp);
   const policy = new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] });
   assert.equal(policy.resolve(root), realpathSync.native(root));
 });
@@ -45,8 +46,9 @@ test("rejects a symlink that escapes the canonical host root", (t) => {
   const outside = path.join(temp, "outside");
   mkdirSync(hostRoot);
   mkdirSync(outside);
-  symlinkSync(outside, path.join(hostRoot, "escape"));
-  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  // (A junction needs no privilege on Windows; elsewhere this is a plain symlink.)
+  symlinkSync(outside, path.join(hostRoot, "escape"), "junction");
+  removeAfterTests(temp);
 
   const policy = new WorkspacePolicy({ hostRoot, clientRoots: ["/workspace"] });
   assert.throws(() => policy.resolve("/workspace/escape/secret.txt"), { code: "SYMLINK_ESCAPE" });
@@ -56,7 +58,7 @@ test("rejects a path through a link whose target does not exist yet", (t) => {
   const temp = mkdtempSync(path.join(tmpdir(), "codex-companion-path-"));
   const hostRoot = path.join(temp, "workspace");
   mkdirSync(hostRoot);
-  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  removeAfterTests(temp);
   // A write to such a path would follow the link and create its target outside the root.
   // (A junction needs no privilege on Windows; elsewhere this is a plain symlink.)
   symlinkSync(path.join(temp, "outside-not-created"), path.join(hostRoot, "report.md"), "junction");
@@ -70,7 +72,7 @@ test("allows a not-yet-created path below a canonical in-root parent", (t) => {
   const temp = mkdtempSync(path.join(tmpdir(), "codex-companion-path-"));
   const hostRoot = path.join(temp, "workspace");
   mkdirSync(path.join(hostRoot, "project"), { recursive: true });
-  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  removeAfterTests(temp);
 
   const policy = new WorkspacePolicy({ hostRoot, clientRoots: ["/workspace"] });
   assert.equal(

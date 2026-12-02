@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import path from "node:path";
 import test from "node:test";
 
 import { parseDaemonConfig } from "../../src/server/config.js";
@@ -28,7 +29,7 @@ test("daemon configuration fails fast on non-finite and out-of-range numeric val
   assert.equal(config.cancelGraceMs, 250);
   assert.equal(config.statusMaxWaitMs, 90_000);
   assert.equal(config.retentionIntervalMs, 60_000);
-  assert.equal(config.hostCodexHome, "/injected/codex-home");
+  assert.equal(config.hostCodexHome, path.resolve("/injected/codex-home"));
 });
 
 test("daemon configuration rejects ambiguous compatibility and workspace policy values", () => {

@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import test, { type TestContext } from "node:test";
 import { AppServerBackend } from "../../src/backend/app-server/app-server-backend.js";
 import { CompanionError } from "../../src/errors.js";
+import { canSymlink, SYMLINKS_UNAVAILABLE } from "../support/cleanup.js";
 
 // The vendored getCodexAvailability() probes `codex --version` / `codex app-server --help`
 // on the ambient PATH (it does not receive options.env), so make the fake codex reachable
@@ -62,6 +63,8 @@ test("aborting a vendored turn sends App Server turn/interrupt", async (t) => {
 });
 
 test("an aborted transfer never starts or waits for a vendored session import", async (t) => {
+  // The backend links the host's auth file into its own Codex home.
+  if (!canSymlink) return t.skip(SYMLINKS_UNAVAILABLE);
   const repo = mkdtempSync(path.join(tmpdir(), "companion-appserver-transfer-cancel-"));
   const bin = mkdtempSync(path.join(tmpdir(), "companion-fake-codex-transfer-cancel-"));
   const hostCodexHome = path.join(repo, "host-codex");
@@ -99,6 +102,9 @@ test("an aborted transfer never starts or waits for a vendored session import", 
 });
 
 test("a non-zero App Server turn becomes a coded backend failure", async (t) => {
+  // The backend links the host's auth file into its own Codex home; without that link it
+  // fails before Codex is started, with the very code this test expects from a failed turn.
+  if (!canSymlink) return t.skip(SYMLINKS_UNAVAILABLE);
   const repo = mkdtempSync(path.join(tmpdir(), "companion-appserver-failure-"));
   const bin = mkdtempSync(path.join(tmpdir(), "companion-fake-codex-failure-"));
   const hostCodexHome = path.join(repo, "host-codex");
