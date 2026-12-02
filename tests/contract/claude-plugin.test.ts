@@ -8,6 +8,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+
 import { TokenAuthenticator, hashToken } from "../../src/auth/token-authenticator.js";
 import type { CodexBackend } from "../../src/backend/codex-backend.js";
 import { JobStore } from "../../src/jobs/job-store.js";
@@ -16,36 +19,107 @@ import { WorkspacePolicy } from "../../src/policy/workspace-policy.js";
 import { createHttpGateway } from "../../src/server/http-gateway.js";
 import { CompanionService } from "../../src/service/companion-service.js";
 
-test("thin Claude commands route only through Codex MCP tools", () => {
+// Claude Code names a plugin's MCP tools after the plugin and its server key
+// (`mcp__plugin_<plugin>_<server>__<tool>`), so the prefix is derived from the two manifests.
+function pluginToolPrefix(): string {
+  const pluginRoot = path.join(process.cwd(), "claude-plugin");
+  const plugin = JSON.parse(readFileSync(path.join(pluginRoot, ".claude-plugin", "plugin.json"), "utf8")) as { name: string };
+  const mcp = JSON.parse(readFileSync(path.join(pluginRoot, ".mcp.json"), "utf8")) as { mcpServers: Record<string, unknown> };
+  return `mcp__plugin_${plugin.name}_${Object.keys(mcp.mcpServers)[0]}__`;
+}
+
+function pluginSkills(): Array<{ name: string; content: string }> {
+  const skills = path.join(process.cwd(), "claude-plugin", "skills");
+  return readdirSync(skills, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => ({
+      name: entry.name,
+      content: readFileSync(path.join(skills, entry.name, "SKILL.md"), "utf8")
+    }));
+}
+
+test("plugin skills route only through tools the Codex MCP server registers", async (t) => {
   const marketplace = JSON.parse(
     readFileSync(path.join(process.cwd(), ".claude-plugin", "marketplace.json"), "utf8")
   ) as { plugins: Array<{ name: string; source: string }> };
   assert.equal(marketplace.plugins[0]?.name, "codex-mcp");
   assert.equal(marketplace.plugins[0]?.source, "./claude-plugin");
-  const commands = path.join(process.cwd(), "claude-plugin", "commands");
-  for (const name of readdirSync(commands)) {
-    const content = readFileSync(path.join(commands, name), "utf8");
-    assert.match(content, /mcp__codex__/);
-    if (name !== "transfer.md") assert.doesNotMatch(content, /Bash\(|node "\$\{CLAUDE_PLUGIN_ROOT\}/);
+
+  const root = mkdtempSync(path.join(tmpdir(), "companion-plugin-skills-"));
+  const backend: CodexBackend = {
+    async probe() {
+      return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" };
+    },
+    async review() { throw new Error("unused"); },
+    async task() { throw new Error("unused"); },
+    async transfer() { throw new Error("unused"); }
+  };
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  const server = createCompanionMcpServer({
+    backend,
+    publicRoots: [root],
+    service: new CompanionService({ backend, store, policy: new WorkspacePolicy({ hostRoot: root, clientRoots: [root] }) }),
+    clientId: "skills"
+  });
+  const client = new Client({ name: "plugin-skills", version: "1.0.0" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  t.after(async () => {
+    await client.close();
+    await server.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  const listed = (await client.listTools()).tools;
+  const registered = new Set(listed.map((tool) => tool.name));
+  // Tools that only read job state: calling one starts nothing and may be repeated freely.
+  const observing = new Set(
+    listed.filter((tool) => tool.annotations?.readOnlyHint && tool.annotations.idempotentHint).map((tool) => tool.name)
+  );
+
+  const prefix = pluginToolPrefix();
+  const skills = pluginSkills();
+  assert.ok(skills.length > 0);
+  for (const { name, content } of skills) {
+    assert.match(content, new RegExp(`^name: ${name}$`, "m"), `${name}: the skill name must match its directory`);
+    const tools = content.match(/mcp__[\w-]+/g) ?? [];
+    assert.ok(tools.length > 0, `${name} must name the MCP tools it uses`);
+    for (const tool of tools) {
+      assert.ok(tool.startsWith(prefix), `${name}: ${tool} is not a tool of this plugin's server`);
+      assert.ok(registered.has(tool.slice(prefix.length)), `${name}: the server registers no tool ${tool}`);
+    }
+    if (name !== "transfer") assert.doesNotMatch(content, /Bash\(|node "\$\{CLAUDE_PLUGIN_ROOT\}/);
     assert.doesNotMatch(content, /codex-companion\.mjs|\!`/);
+
+    // `allowed-tools` skips the permission prompt. A skill the model can load on its own may
+    // skip it only for tools that observe a job; starting one stays a decision of the user,
+    // who makes it by typing a skill that is closed to the model.
+    if (/^disable-model-invocation: true$/m.test(content)) continue;
+    const preApproved = (content.match(/^allowed-tools:\s*(.+)$/m)?.[1] ?? "").split(",").map((tool) => tool.trim());
+    for (const tool of preApproved) {
+      assert.ok(
+        observing.has(tool.slice(prefix.length)),
+        `${name} can be loaded by the model and must not pre-approve ${tool}`
+      );
+    }
+  }
+  // The skills that were slash commands start jobs or act on a named one: user-typed only.
+  for (const name of ["task", "rescue", "review", "adversarial-review", "transfer", "cancel"]) {
+    const content = skills.find((skill) => skill.name === name)?.content ?? "";
+    assert.match(content, /^disable-model-invocation: true$/m, `${name} must not be invocable by the model`);
   }
 });
 
-test("task and status commands fetch a terminal Job result before reporting it", () => {
-  for (const name of ["task.md", "status.md"]) {
-    const content = readFileSync(
-      path.join(process.cwd(), "claude-plugin", "commands", name),
-      "utf8"
-    );
+test("task and status skills fetch a terminal Job result before reporting it", () => {
+  const resultTool = `${pluginToolPrefix()}result`;
+  const skills = new Map(pluginSkills().map((skill) => [skill.name, skill.content]));
+  for (const name of ["task", "status"]) {
+    const content = skills.get(name) ?? "";
     const allowedTools = content.match(/^allowed-tools:\s*(.+)$/m)?.[1] ?? "";
-    assert.match(
-      allowedTools,
-      /mcp__codex__result/,
-      `${name} must be permitted to fetch the terminal result`
-    );
-    assert.match(
-      content,
-      /call `mcp__codex__result`/i,
+    assert.ok(allowedTools.includes(resultTool), `${name} must be permitted to fetch the terminal result`);
+    assert.ok(
+      content.toLowerCase().includes(`call \`${resultTool}\``.toLowerCase()),
       `${name} must explicitly fetch the result before reporting`
     );
   }
