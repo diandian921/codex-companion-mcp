@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
@@ -8,6 +8,8 @@ import { pathToFileURL } from "node:url";
 
 import { AppServerBackend } from "../../src/backend/app-server/app-server-backend.js";
 import type { CodexHome } from "../../src/backend/codex-backend.js";
+import { JobStore } from "../../src/jobs/job-store.js";
+import { createWorkerExecutor } from "../../src/jobs/worker-supervisor.js";
 import { canSymlink, removeAfterTests, SYMLINKS_UNAVAILABLE } from "../support/cleanup.js";
 
 const LEDGER = "external_agent_session_imports.json";
@@ -63,4 +65,95 @@ test("a run that names no Codex home uses the isolated one", async (t) => {
   // The isolated home holds a link to the host's sign-in.
   if (!canSymlink) return t.skip(SYMLINKS_UNAVAILABLE);
   assert.deepEqual(await importOnce(t, undefined), { host: false, isolated: true, isolatedHomeCreated: true });
+});
+
+// A Codex that notes, for every start, the Codex home it was given, and then runs the fake.
+async function recordingCodex(t: TestContext) {
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "companion-codex-home-record-")));
+  removeAfterTests(root);
+  const repo = path.join(root, "repo");
+  const fake = path.join(root, "fake");
+  const bin = path.join(root, "bin");
+  const hostCodexHome = path.join(root, "host-codex");
+  const runtimeCodexHome = path.join(root, "runtime-codex");
+  for (const directory of [repo, fake, bin, hostCodexHome]) mkdirSync(directory);
+  writeFileSync(path.join(hostCodexHome, "auth.json"), "{}\n");
+  execFileSync("git", ["init", "-q"], { cwd: repo });
+  const fixture = await import(pathToFileURL(path.join(
+    process.cwd(), "vendor/openai-codex-plugin-cc/tests/fake-codex-fixture.mjs"
+  )).href) as { installFakeCodex(dir: string, behavior: string): void };
+  fixture.installFakeCodex(fake, "review-ok");
+  const log = path.join(root, "starts.jsonl");
+  // Written the way the fixture writes the fake: a script without an extension.
+  writeFileSync(path.join(bin, "codex"), [
+    "#!/usr/bin/env node",
+    'const { appendFileSync } = require("node:fs");',
+    'const { spawnSync } = require("node:child_process");',
+    // A version the probe accepts, so that it goes on to start Codex.
+    'if (process.argv[2] === "--version") { console.log("codex-cli 0.144.1"); process.exit(0); }',
+    `appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), home: process.env.CODEX_HOME ?? null }) + "\\n");`,
+    `const run = spawnSync(process.execPath, [${JSON.stringify(path.join(fake, "codex"))}, ...process.argv.slice(2)], { stdio: "inherit" });`,
+    "process.exit(run.status ?? 1);"
+  ].join("\n"), { mode: 0o755 });
+  // Without a shell that runs such a script (a worker has none), Windows looks for a launcher
+  // it knows by extension, and would otherwise find whatever real Codex is further on PATH.
+  if (process.platform === "win32") {
+    writeFileSync(path.join(bin, "codex.cmd"), `@"${process.execPath}" "%~dp0codex" %*\r\n`);
+  }
+  const previousPath = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${previousPath ?? ""}`;
+  t.after(() => {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+  });
+  const backend = {
+    projectRoot: process.cwd(),
+    probeCwd: repo,
+    hostCodexHome,
+    runtimeCodexHome,
+    runtimeHome: path.join(root, "runtime-home")
+  };
+  // The homes of the Codex starts so far, other than a look at its help.
+  const homes = () => readFileSync(log, "utf8").trim().split("\n")
+    .map((line) => JSON.parse(line) as { args: string[]; home: string | null })
+    .filter((start) => start.args[1] !== "--help")
+    .map((start) => start.home);
+  return { root, repo, hostCodexHome, runtimeCodexHome, backend, homes };
+}
+
+for (const codexHome of ["host", "isolated"] as const) {
+  test(`probe, review, task and transfer all start Codex with the ${codexHome} home they are asked for`, async (t) => {
+    if (codexHome === "isolated" && !canSymlink) return t.skip(SYMLINKS_UNAVAILABLE);
+    const { repo, hostCodexHome, runtimeCodexHome, backend: options, homes } = await recordingCodex(t);
+    const backend = new AppServerBackend({ ...options, env: { ...process.env, CODEX_HOME: undefined } });
+    const transcript = path.join(repo, "session.jsonl");
+    writeFileSync(transcript, '{"type":"user","sessionId":"codex-home-record","message":{"content":"hello"}}\n');
+
+    const probe = await backend.probe({ codexHome });
+    assert.equal(probe.codexVersion, "0.144.1", probe.detail);
+    const probed = homes().length;
+    assert.ok(probed > 0, "the probe started Codex");
+    await backend.review({ cwd: repo, target: { type: "uncommittedChanges" }, codexHome });
+    await backend.task({ cwd: repo, prompt: "look", readOnly: true, codexHome });
+    await backend.transfer({ cwd: repo, sourcePath: transcript, codexHome });
+
+    const expected = codexHome === "host" ? hostCodexHome : runtimeCodexHome;
+    const seen = homes();
+    assert.ok(seen.length >= 4, `App Server started ${seen.length} times`);
+    assert.deepEqual([...new Set(seen)], [expected]);
+  });
+}
+
+test("a job keeps its Codex home on the way through the worker process", async (t) => {
+  const { root, repo, hostCodexHome, backend, homes } = await recordingCodex(t);
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  const job = store.create({
+    ownerClientId: "mine", tool: "task", repoRoot: repo,
+    input: { cwd: repo, prompt: "look", readOnly: true, codexHome: "host" }
+  });
+  const execute = createWorkerExecutor({ workerEntry: path.join(process.cwd(), "src", "jobs", "worker-main.ts"), backend });
+  const execution = await execute(job, new AbortController().signal, () => undefined);
+  assert.equal((execution.result as { status?: number }).status, 0);
+  assert.deepEqual([...new Set(homes())], [hostCodexHome]);
 });
