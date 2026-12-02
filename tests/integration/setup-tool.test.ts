@@ -46,6 +46,13 @@ test("an MCP client can inspect host Codex readiness through setup", async (t) =
   const tools = await client.listTools();
   assert.ok(tools.tools.some((tool) => tool.name === "setup"));
 
+  // Clients that defer tool loading decide from the instructions alone whether to look for
+  // these tools; Claude Code reads at most 4,096 characters of them.
+  const instructions = client.getInstructions() ?? "";
+  assert.match(instructions, /Codex/);
+  assert.match(instructions, /`status`[\s\S]*`result`/);
+  assert.ok(instructions.length <= 4_096, `instructions are ${instructions.length} characters`);
+
   const result = await client.callTool({ name: "setup", arguments: {} });
   assert.deepEqual(result.structuredContent, {
     ready: true,
