@@ -347,6 +347,67 @@ test("large terminal results become owner-bound bounded artifacts", (t) => {
   assert.match(Buffer.from(repaired.data, "base64").toString("utf8"), /^\{"finalMessage"/);
 });
 
+test("an artifact can be read as text chunks that never split a character", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-artifact-text-"));
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const job = store.create({ ownerClientId: "owner", tool: "task", repoRoot: root });
+  store.transition(job.jobId, "running");
+  // Characters of two, three and four bytes, so byte-sized chunks keep ending inside one.
+  const finalMessage = "é漢\u{1f600}".repeat(60_000);
+  store.transition(job.jobId, "completed", { result: { finalMessage } });
+  const backend: CodexBackend = {
+    async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
+    async review() { throw new Error("unused"); },
+    async task() { throw new Error("unused"); },
+    async transfer() { throw new Error("unused"); }
+  };
+  const service = new CompanionService({
+    backend,
+    store,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] }),
+    artifactStore: new ArtifactStore(path.join(root, "artifacts"))
+  });
+  const artifactId = (service.result("owner", job.jobId).result as { artifact: { artifactId: string } }).artifact.artifactId;
+
+  let offset = 0;
+  let text = "";
+  for (let read = 0; read < 5; read += 1) {
+    const chunk = service.artifact("owner", artifactId, offset, 7, "utf8");
+    assert.equal(chunk.encoding, "utf8");
+    assert.equal(chunk.offset, offset);
+    assert.equal(chunk.nextOffset, offset + Buffer.byteLength(chunk.data));
+    text += chunk.data;
+    offset = chunk.nextOffset;
+  }
+  const serialized = JSON.stringify({ finalMessage });
+  assert.equal(text, serialized.slice(0, text.length));
+  assert.ok(text.length > 5);
+
+  // A limit smaller than a character still yields that whole character.
+  assert.equal([...service.artifact("owner", artifactId, offset, 1, "utf8").data].length, 1);
+  // An offset inside a character (here the second byte of the first one, after the 17-byte
+  // prefix) starts at the next whole character and says so.
+  const inside = service.artifact("owner", artifactId, 18, 6, "utf8");
+  assert.deepEqual({ offset: inside.offset, data: inside.data, nextOffset: inside.nextOffset }, {
+    offset: 19,
+    data: "\u6f22",
+    nextOffset: 22
+  });
+
+  // The last chunk ends the artifact exactly, wherever its limit would have reached.
+  const tailText = serialized.slice(-40);
+  const tail = service.artifact("owner", artifactId, Buffer.byteLength(serialized) - Buffer.byteLength(tailText), 1_000, "utf8");
+  assert.deepEqual({ data: tail.data, eof: tail.eof, nextOffset: tail.nextOffset }, {
+    data: tailText,
+    eof: true,
+    nextOffset: Buffer.byteLength(serialized)
+  });
+});
+
 test("MCP result stays bounded and never re-embeds a large partial result", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-bounded-result-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -360,7 +421,9 @@ test("MCP result stays bounded and never re-embeds a large partial result", asyn
   });
   store.transition(job.jobId, "running");
   store.setPartialResult(job.jobId, "p".repeat(5 * 1024 * 1024));
-  store.transition(job.jobId, "completed", { result: { finalMessage: "x".repeat(600_000) } });
+  // Quotation marks: every one is escaped in the artifact's JSON and again in the tool result,
+  // the worst case for the size of a text chunk.
+  store.transition(job.jobId, "completed", { result: { finalMessage: '"'.repeat(600_000) } });
   const backend: CodexBackend = {
     async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
     async review() { throw new Error("unused"); },
@@ -394,6 +457,19 @@ test("MCP result stays bounded and never re-embeds a large partial result", asyn
   assert.equal(structured.partialResult, undefined);
   assert.doesNotMatch(JSON.stringify(response), /secret prompt that must not be returned/);
   assert.ok(Buffer.byteLength(JSON.stringify(response)) < 64 * 1024, "MCP result must remain well below one SSE event");
+
+  // The text block carries the same result for clients that read only `content`.
+  const text = (response.content as Array<{ type: string; text?: string }>)[0]?.text ?? "";
+  assert.deepEqual(JSON.parse(text), response.structuredContent);
+
+  // A text chunk requested without a size fits what Claude Code hands to the model directly
+  // (results above 50,000 characters are written to a file instead).
+  const chunk = await client.callTool({ name: "artifact", arguments: { artifactId: job.jobId, encoding: "utf8" } });
+  const chunkBody = chunk.structuredContent as { data: string; encoding: string; eof: boolean };
+  assert.equal(chunkBody.encoding, "utf8");
+  assert.ok(chunkBody.data.startsWith('{"finalMessage":"\\"\\"'));
+  assert.equal(chunkBody.eof, false);
+  assert.ok(JSON.stringify(chunkBody).length <= 50_000, `default text chunk is ${JSON.stringify(chunkBody).length} characters`);
 });
 
 test("a queued Job revalidates its repo and rejects a symlink swap before execution", async (t) => {
