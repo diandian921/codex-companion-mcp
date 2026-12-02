@@ -248,13 +248,14 @@ export class JobStore {
     this.#db.prepare(
       `INSERT INTO clients
        (client_id, token_hash, pending_token_hash, capabilities_json, allowed_roots_json,
-        max_active_jobs, enabled, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        max_active_jobs, profile, enabled, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(client_id) DO UPDATE SET token_hash = excluded.token_hash,
        pending_token_hash = excluded.pending_token_hash,
        capabilities_json = excluded.capabilities_json,
        allowed_roots_json = excluded.allowed_roots_json,
-       max_active_jobs = excluded.max_active_jobs, enabled = excluded.enabled,
+       max_active_jobs = excluded.max_active_jobs, profile = excluded.profile,
+       enabled = excluded.enabled,
        updated_at = excluded.updated_at`
     ).run(
       record.clientId,
@@ -263,6 +264,7 @@ export class JobStore {
       JSON.stringify(record.capabilities ?? []),
       JSON.stringify(record.allowedRoots ?? []),
       record.maxActiveJobs ?? 1,
+      record.profile ?? "sandboxed",
       record.enabled ? 1 : 0,
       new Date().toISOString()
     );
@@ -483,6 +485,7 @@ export class JobStore {
         capabilities_json TEXT NOT NULL,
         allowed_roots_json TEXT NOT NULL DEFAULT '[]',
         max_active_jobs INTEGER NOT NULL DEFAULT 1,
+        profile TEXT NOT NULL DEFAULT 'sandboxed',
         enabled INTEGER NOT NULL DEFAULT 1,
         updated_at TEXT NOT NULL
       );
@@ -517,7 +520,11 @@ export class JobStore {
     if (!columns.some((column) => column.name === "partial_result")) {
       this.#db.exec("ALTER TABLE jobs ADD COLUMN partial_result TEXT");
     }
-    this.#db.pragma("user_version = 8");
+    // Clients recorded before profiles existed keep what they had: the sandboxed profile.
+    if (!clientColumns.some((column) => column.name === "profile")) {
+      this.#db.exec("ALTER TABLE clients ADD COLUMN profile TEXT NOT NULL DEFAULT 'sandboxed'");
+    }
+    this.#db.pragma("user_version = 9");
   }
 }
 
@@ -557,6 +564,7 @@ type DbClient = {
   capabilities_json: string;
   allowed_roots_json: string;
   max_active_jobs: number;
+  profile: string;
   enabled: number;
 };
 
@@ -603,6 +611,8 @@ function mapClient(row: DbClient): ClientTokenRecord {
     enabled: row.enabled === 1,
     capabilities: JSON.parse(row.capabilities_json) as NonNullable<ClientTokenRecord["capabilities"]>,
     allowedRoots: JSON.parse(row.allowed_roots_json) as string[],
-    maxActiveJobs: row.max_active_jobs
+    maxActiveJobs: row.max_active_jobs,
+    // Anything but the one value that widens access reads as sandboxed.
+    profile: row.profile === "local" ? "local" : "sandboxed"
   };
 }

@@ -13,7 +13,7 @@ import * as z from "zod/v4";
 import type { CodexBackend } from "../backend/codex-backend.js";
 import type { CompanionService } from "../service/companion-service.js";
 import type { JobEvent, JobRecord } from "../jobs/job-store.js";
-import type { ClientCapability } from "../auth/token-authenticator.js";
+import { CLIENT_PROFILES, type ClientCapability, type ClientProfile } from "../auth/token-authenticator.js";
 import type { ReadinessGate } from "../backend/readiness-gate.js";
 import { classifyError, CompanionError } from "../errors.js";
 import type { CompanionErrorCode } from "../errors.js";
@@ -37,6 +37,9 @@ export type CompanionMcpServerOptions = {
   service?: CompanionService;
   clientId?: string;
   capabilities?: ClientCapability[];
+  // Absent: sandboxed. For a local client `publicRoots` are host directories, and none
+  // means any host directory.
+  profile?: ClientProfile;
   readiness?: ReadinessGate;
   maxActiveJobs?: number;
   // Skills to offer over MCP. They are attached only for a client whose capabilities include
@@ -108,8 +111,9 @@ const SERVER_INSTRUCTIONS = [
     "and `recent_jobs` finds a lost id. If a job tool hands back the finished result itself (a " +
     "client that follows jobs as tasks does this), that result is the answer and nothing is left " +
     "to fetch.",
-  "Paths such as `cwd` are absolute and must lie inside the workspace roots that `setup` reports. " +
-    "Reviews never modify files; `task` may write inside the workspace unless `readOnly` is true.",
+  "Paths such as `cwd` are absolute and must lie inside the roots that `setup` reports; when it " +
+    "reports none, any host directory may be used. Reviews never modify files; `task` may write " +
+    "in the repository it works in unless `readOnly` is true.",
   "A large result comes back as an artifact reference: read it with `artifact` using encoding " +
     "\"utf8\", or save it into the workspace with `export_result`."
 ].join("\n\n");
@@ -128,14 +132,17 @@ export function createCompanionMcpServer(options: CompanionMcpServerOptions): Mc
     options.service.configureClient(
       options.clientId ?? "local-client",
       options.publicRoots,
-      options.maxActiveJobs ?? 1
+      options.maxActiveJobs ?? 1,
+      options.profile ?? "sandboxed"
     );
   }
 
   server.registerTool(
     "setup",
     {
-      description: "Check the host Codex runtime, authentication, backend, and visible workspace roots.",
+      description:
+        "Check the host Codex runtime, authentication, backend, and visible workspace roots. With " +
+        "profile `local`, paths are host paths and an empty allowedRoots means any directory.",
       inputSchema: z.object({}),
       outputSchema: z.object({
         ready: z.boolean(),
@@ -144,6 +151,7 @@ export function createCompanionMcpServer(options: CompanionMcpServerOptions): Mc
         authenticated: z.boolean(),
         backend: z.literal("app-server"),
         allowedRoots: z.array(z.string()),
+        profile: z.enum(CLIENT_PROFILES),
         capabilities: z.array(z.string())
       }),
       annotations: {
@@ -162,6 +170,7 @@ export function createCompanionMcpServer(options: CompanionMcpServerOptions): Mc
         authenticated: probe.authenticated,
         backend: probe.backend,
         allowedRoots: [...options.publicRoots],
+        profile: options.profile ?? "sandboxed",
         capabilities: advertisedCapabilities(options.capabilities)
       };
 
@@ -395,7 +404,7 @@ function registerJobTools(
     "task",
     {
       description:
-        "Start a Codex implementation/investigation job (writes limited to the configured workspace); " +
+        "Start a Codex implementation/investigation job (writes limited to the repository it works in); " +
         "returns a durable jobId immediately. To finish the work with no further user action, then " +
         "call `status` once with this jobId — it blocks and streams progress until the job completes " +
         "— then call `result` with the same jobId when status is terminal and resultAvailable is true. " +

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { WorkspacePolicy } from "../../src/policy/workspace-policy.js";
+import { HostPathPolicy, WorkspacePolicy } from "../../src/policy/workspace-policy.js";
 import { removeAfterTests } from "../support/cleanup.js";
 
 test("maps a container workspace path to its canonical host path", () => {
@@ -79,4 +79,22 @@ test("allows a not-yet-created path below a canonical in-root parent", (t) => {
     policy.resolve("/workspace/project/new/nested/file.txt"),
     path.join(realpathSync.native(hostRoot), "project/new/nested/file.txt")
   );
+});
+
+test("a host path is the place it names, made canonical", (t) => {
+  const temp = mkdtempSync(path.join(tmpdir(), "codex-companion-host-path-"));
+  removeAfterTests(temp);
+  mkdirSync(path.join(temp, "real", "project"), { recursive: true });
+  // (A junction needs no privilege on Windows; elsewhere this is a plain symlink.)
+  symlinkSync(path.join(temp, "real"), path.join(temp, "alias"), "junction");
+  const canonical = path.join(realpathSync.native(temp), "real", "project");
+  const policy = new HostPathPolicy();
+
+  // No root maps or bounds it; a link in the path is followed to where it leads.
+  assert.deepEqual(policy.locate(path.join(temp, "alias", "project")), { hostPath: canonical, clientPath: canonical });
+  assert.equal(policy.resolve(path.join(temp, "real", "project", "not", "created.txt")), path.join(canonical, "not", "created.txt"));
+  assert.throws(() => policy.resolve("project"), { code: "PATH_OUTSIDE_ROOT" });
+  // A write through a link whose target is missing would create that target, wherever it is.
+  symlinkSync(path.join(temp, "missing"), path.join(temp, "real", "dangling"), "junction");
+  assert.throws(() => policy.resolve(path.join(temp, "real", "dangling")), { code: "SYMLINK_ESCAPE" });
 });

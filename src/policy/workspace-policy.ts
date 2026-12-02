@@ -11,12 +11,37 @@ export class WorkspacePolicyError extends Error {
   }
 }
 
+/** Where the path a client names is on the host, and how to name that place back to it. */
+export interface PathPolicy {
+  resolve(clientPath: string): string;
+  locate(clientPath: string): { hostPath: string; clientPath: string };
+}
+
+/**
+ * The policy for a client that works on the host itself: the path it names is the host path.
+ * There is no root to stay inside here; a client limited to some directories is checked
+ * against them by its owner.
+ */
+export class HostPathPolicy implements PathPolicy {
+  resolve(clientPath: string): string {
+    return this.locate(clientPath).hostPath;
+  }
+
+  locate(clientPath: string): { hostPath: string; clientPath: string } {
+    if (!path.isAbsolute(clientPath)) {
+      throw new WorkspacePolicyError("PATH_OUTSIDE_ROOT", "Workspace path must be absolute.");
+    }
+    const hostPath = resolveThroughExistingParent(path.resolve(clientPath), clientPath);
+    return { hostPath, clientPath: hostPath };
+  }
+}
+
 export type WorkspacePolicyOptions = {
   hostRoot: string;
   clientRoots: string[];
 };
 
-export class WorkspacePolicy {
+export class WorkspacePolicy implements PathPolicy {
   readonly #hostRoot: string;
   readonly #canonicalHostRoot: string;
   readonly #clientRoots: string[];
@@ -110,7 +135,8 @@ function isSymbolicLink(candidate: string): boolean {
   }
 }
 
-function isWithin(root: string, candidate: string): boolean {
+/** Whether `candidate` is `root` or below it; both are absolute and normalised. */
+export function isWithin(root: string, candidate: string): boolean {
   const relative = path.relative(root, candidate);
   return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
 }

@@ -1,3 +1,7 @@
+// The Codex home a run uses: `isolated` is the daemon's own, which shares only the sign-in
+// with the host; `host` is the host user's, with their configuration, as a local client gets.
+export type CodexHome = "isolated" | "host";
+
 export type BackendProbe = {
   available: boolean;
   authenticated: boolean;
@@ -25,6 +29,7 @@ export type ReviewTarget =
 export type BackendReviewRequest = {
   cwd: string;
   target: ReviewTarget;
+  codexHome?: CodexHome;
   model?: string;
   onProgress?: (event: BackendProgress) => void;
   signal?: AbortSignal;
@@ -48,6 +53,7 @@ export type BackendTaskRequest = {
   prompt: string;
   readOnly?: boolean;
   resumeThreadId?: string;
+  codexHome?: CodexHome;
   model?: string;
   effort?: string;
   onProgress?: (event: BackendProgress) => void;
@@ -68,6 +74,7 @@ export type BackendTaskResult = {
 export type BackendTransferRequest = {
   cwd: string;
   sourcePath: string;
+  codexHome?: CodexHome;
   cleanupSource?: boolean;
   cleanupRoot?: string;
   onProgress?: (event: BackendProgress) => void;
@@ -77,7 +84,7 @@ export type BackendTransferRequest = {
 export type BackendTransferResult = { threadId: string; stderr: string };
 
 export interface CodexBackend {
-  probe(): Promise<BackendProbe>;
+  probe(options?: { codexHome?: CodexHome }): Promise<BackendProbe>;
   review(request: BackendReviewRequest): Promise<BackendReviewResult>;
   task(request: BackendTaskRequest): Promise<BackendTaskResult>;
   transfer(request: BackendTransferRequest): Promise<BackendTransferResult>;

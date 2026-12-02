@@ -1,15 +1,18 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import {
   hashToken,
   parseCapabilities,
+  parseProfile,
   type ClientCapability,
+  type ClientProfile,
   type ClientTokenRecord
 } from "../auth/token-authenticator.js";
 import { JobStore } from "../jobs/job-store.js";
+import { parseDaemonConfig } from "./config.js";
 import { isMainModule } from "./main-module.js";
 
 export type ClientTokenOptions = {
@@ -19,6 +22,10 @@ export type ClientTokenOptions = {
   capabilities?: ClientCapability[];
   allowedRoots?: string[];
   maxActiveJobs?: number;
+  profile?: ClientProfile;
+  // The host directory shared with sandboxed clients. A local client's token may not be
+  // written inside it.
+  workspaceRoot?: string;
 };
 
 type ResolvedClientTokenOptions = {
@@ -28,11 +35,12 @@ type ResolvedClientTokenOptions = {
   capabilities: ClientCapability[];
   allowedRoots: string[];
   maxActiveJobs: number;
+  profile: ClientProfile;
 };
 
 export function generateClientToken(options: ClientTokenOptions): { clientId: string; tokenFile: string } {
   const resolved = resolveClientTokenOptions(options);
-  const { clientId, stateRoot, tokenFile, capabilities, allowedRoots, maxActiveJobs } = resolved;
+  const { clientId, stateRoot, tokenFile, capabilities, allowedRoots, maxActiveJobs, profile } = resolved;
   prepareTokenDirectories(resolved);
   const token = randomBytes(32).toString("base64url");
   const stagedTokenFile = stageTokenWrite(tokenFile, `${token}\n`);
@@ -43,13 +51,15 @@ export function generateClientToken(options: ClientTokenOptions): { clientId: st
     store = new JobStore(path.join(stateRoot, "jobs.sqlite3"));
     previous = store.listClients().find((record) => record.clientId === clientId);
     previous = reconcilePendingRotation(store, previous, tokenFile);
+    requireSameProfile(previous, profile);
     const next = {
       clientId,
       tokenHash: hashToken(token),
       enabled: true,
       capabilities,
       allowedRoots,
-      maxActiveJobs
+      maxActiveJobs,
+      profile
     };
     // During a rotation both hashes are accepted. If the process stops after either durable
     // step, the token currently present on disk still authenticates.
@@ -93,6 +103,7 @@ export function ensureClientToken(
     let record = store.listClients().find((candidate) => candidate.clientId === resolved.clientId);
     record = reconcilePendingRotation(store, record, resolved.tokenFile);
     const fileHash = readTokenHash(resolved.tokenFile);
+    requireSameProfile(record, resolved.profile);
     usable = Boolean(record?.enabled && fileHash && record.tokenHash === fileHash);
     if (usable && record) {
       const desired = {
@@ -100,6 +111,7 @@ export function ensureClientToken(
         capabilities: resolved.capabilities,
         allowedRoots: resolved.allowedRoots,
         maxActiveJobs: resolved.maxActiveJobs,
+        profile: resolved.profile,
         enabled: true
       };
       if (!samePolicy(record, desired)) store.upsertClient(desired);
@@ -118,16 +130,53 @@ function resolveClientTokenOptions(options: ClientTokenOptions): ResolvedClientT
     options.tokenFile ?? path.join(os.homedir(), ".config", "codex-companion", "token")
   );
   const capabilities = options.capabilities ?? ["review", "write", "transfer"];
-  const allowedRoots = [...new Set(options.allowedRoots ?? ["/workspace"])];
+  const profile = options.profile ?? "sandboxed";
+  // A local client is not limited to roots unless it is given some.
+  const allowedRoots = [...new Set(options.allowedRoots ?? (profile === "local" ? [] : ["/workspace"]))];
   const maxActiveJobs = options.maxActiveJobs ?? 1;
-  if (allowedRoots.length === 0) throw new Error("At least one allowed root is required.");
+  if (profile !== "local" && allowedRoots.length === 0) throw new Error("At least one allowed root is required.");
+  // The token of a local client opens every host directory. Kept inside the workspace, it
+  // could be read by the sandboxed clients that the workspace is shared with.
+  if (profile === "local" && options.workspaceRoot && isInside(options.workspaceRoot, tokenFile)) {
+    throw new Error("The token of a local client must be kept outside the shared workspace.");
+  }
   if (allowedRoots.some((root) => !path.isAbsolute(root))) {
     throw new Error("Allowed roots must be absolute paths.");
   }
   if (!Number.isInteger(maxActiveJobs) || maxActiveJobs < 1 || maxActiveJobs > 2) {
     throw new Error("maxActiveJobs must be 1 or 2.");
   }
-  return { clientId: options.clientId, stateRoot, tokenFile, capabilities, allowedRoots, maxActiveJobs };
+  return { clientId: options.clientId, stateRoot, tokenFile, capabilities, allowedRoots, maxActiveJobs, profile };
+}
+
+/**
+ * A client keeps the profile it was created with while it is enabled. While a token is being
+ * rotated both the old and the new token are accepted, so a changed profile would already
+ * apply to the old one; and a rotation that leaves the profile out would quietly change it.
+ * A revoked client may be created again with another profile.
+ */
+function requireSameProfile(record: ClientTokenRecord | undefined, profile: ClientProfile): void {
+  const current = record?.profile ?? "sandboxed";
+  if (record?.enabled && current !== profile) {
+    throw new Error(
+      `Client ${record.clientId} has profile ${current}; a client's profile cannot change. ` +
+        `Pass --profile=${current}, or revoke it and create a client with a new id.`
+    );
+  }
+}
+
+/** Whether `file` is, or once written will be, inside `directory`, links resolved. */
+function isInside(directory: string, file: string): boolean {
+  const real = (target: string): string => {
+    try {
+      return realpathSync.native(target);
+    } catch {
+      const parent = path.dirname(target);
+      return parent === target ? target : path.join(real(parent), path.basename(target));
+    }
+  };
+  const relative = path.relative(real(path.resolve(directory)), real(path.resolve(file)));
+  return relative !== "" && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 function prepareTokenDirectories(options: ResolvedClientTokenOptions): void {
@@ -200,7 +249,7 @@ function samePolicy(
 if (isMainModule(import.meta.url)) {
   const clientId = process.argv[2];
   if (!clientId) {
-    throw new Error("Usage: token-cli <client-id> [token-file] [--roots=a,b] [--capabilities=review,write,transfer,skills] [--max-active=1]");
+    throw new Error("Usage: token-cli <client-id> [token-file] [--roots=a,b] [--capabilities=review,write,transfer,skills] [--max-active=1] [--profile=sandboxed|local]");
   }
   const tokenFileArg = process.argv[3] && !process.argv[3].startsWith("--") ? process.argv[3] : undefined;
   const flagArgs = process.argv.slice(tokenFileArg ? 4 : 3);
@@ -215,7 +264,9 @@ if (isMainModule(import.meta.url)) {
     ...(tokenFileArg ? { tokenFile: tokenFileArg } : {}),
     ...(capabilities ? { capabilities } : {}),
     ...(flags.get("--roots") ? { allowedRoots: flags.get("--roots")!.split(",").filter(Boolean) } : {}),
-    ...(flags.get("--max-active") ? { maxActiveJobs: Number(flags.get("--max-active")) } : {})
+    ...(flags.get("--max-active") ? { maxActiveJobs: Number(flags.get("--max-active")) } : {}),
+    ...(flags.get("--profile") === "local" ? { workspaceRoot: parseDaemonConfig().hostRoot } : {}),
+    ...(flags.get("--profile") ? { profile: parseProfile(flags.get("--profile")!) } : {})
   });
   console.log(`Created token for ${result.clientId} at ${result.tokenFile}`);
 }

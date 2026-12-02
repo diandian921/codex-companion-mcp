@@ -2,7 +2,7 @@ import path from "node:path";
 
 import { loadSkills } from "@modelcontextprotocol/server/ext/skills/node";
 
-import { TokenAuthenticator } from "../auth/token-authenticator.js";
+import { TokenAuthenticator, type ClientProfile } from "../auth/token-authenticator.js";
 import { AppServerBackend } from "../backend/app-server/app-server-backend.js";
 import { JobStore } from "../jobs/job-store.js";
 import { createWorkerExecutor } from "../jobs/worker-supervisor.js";
@@ -73,7 +73,10 @@ export function startDaemon(env: NodeJS.ProcessEnv = process.env) {
       artifactStore,
       onExecutionError: (error) => {
         const code = classifyError(error).code;
-        if (code === "CODEX_UNAVAILABLE" || code === "CODEX_UNAUTHENTICATED") readiness.invalidate();
+        if (code === "CODEX_UNAVAILABLE" || code === "CODEX_UNAUTHENTICATED") {
+          readiness.invalidate();
+          hostReadiness?.invalidate();
+        }
       },
       executor: createWorkerExecutor({
         workerEntry: path.join(projectRoot, "dist", "jobs", "worker-main.js"),
@@ -93,16 +96,31 @@ export function startDaemon(env: NodeJS.ProcessEnv = process.env) {
       console.error(`Skills are not offered: ${logLine(error)}`);
       return undefined;
     });
+    // Whether Codex is usable is a question about one Codex home. The host's own is only
+    // looked at once a local client asks: a daemon serving sandboxed clients alone never
+    // starts Codex with the host's configuration.
+    let hostReadiness: ReadinessGate | undefined;
+    const readinessFor = (profile: ClientProfile) => profile === "local"
+      ? (hostReadiness ??= new ReadinessGate(
+          { probe: () => backend.probe({ codexHome: "host" }) },
+          config.supportedCodexVersion,
+          { mode: config.versionMode }
+        ))
+      : readiness;
     const app = createHttpGateway({
       authenticator: new TokenAuthenticator(() => store.listClients()),
       uploadStore,
       getReadiness: () => readiness.snapshot(),
       createServer: async (client) => {
         const catalog = await skills;
+        const profile = client.profile ?? "sandboxed";
         return createCompanionMcpServer({
           backend,
-          readiness,
-          publicRoots: client.allowedRoots?.length ? client.allowedRoots : publicRoots,
+          readiness: readinessFor(profile),
+          publicRoots: profile === "local"
+            ? client.allowedRoots ?? []
+            : client.allowedRoots?.length ? client.allowedRoots : publicRoots,
+          profile,
           service,
           clientId: client.clientId,
           capabilities: client.capabilities ?? [],
