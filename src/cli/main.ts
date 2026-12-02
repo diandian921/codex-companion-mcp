@@ -4,8 +4,8 @@ import os from "node:os";
 import path from "node:path";
 
 import { renderLaunchAgent, writeLaunchAgent } from "../deploy/launch-agent.js";
-import { doctor } from "../server/doctor.js";
-import { ensureClientToken, generateClientToken, revokeClientToken } from "../server/token-cli.js";
+import { doctor } from "../server/doctor-report.js";
+import { ensureClientToken, generateClientToken, revokeClientToken } from "../server/client-tokens.js";
 import { parseDaemonConfig } from "../server/config.js";
 import { parseCapabilities, parseProfile } from "../auth/token-authenticator.js";
 import { PROXY_ENV_NAMES } from "../jobs/worker-supervisor.js";
