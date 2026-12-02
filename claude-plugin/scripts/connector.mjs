@@ -29,16 +29,21 @@ const maxPendingBytes = positiveIntegerEnv(
   64 * 1024 * 1024
 );
 
-// Requests still waiting for the gateway, by JSON-RPC id, each with the way to give it up.
+// A subscription is a stream the gateway keeps open for as long as the client listens.
+const isSubscription = (request) => request?.method === "subscriptions/listen";
+
+// Requests still waiting for the gateway, by JSON-RPC id: how to give each one up, and whether
+// it would otherwise stay open for ever.
 const inFlight = new Map();
 // Thrown by a request the client itself gave up; such a request gets no answer.
 const DROPPED = Symbol("dropped by the client");
 
 const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-// The client is gone once its side of the pipe closes: nothing can be delivered any more, so
-// open requests (a subscription stream never ends by itself) are given up and the process exits.
+// A client that closes its side of the pipe sends nothing more, but it may still be reading: a
+// request it already made is answered, as for a command that pipes one request in. Only what
+// would never end by itself is given up, so that the process can exit once the rest is done.
 input.on("close", () => {
-  for (const drop of inFlight.values()) drop();
+  for (const { drop, endless } of inFlight.values()) if (endless) drop();
 });
 input.on("line", (line) => {
   if (!line.trim()) return;
@@ -51,7 +56,7 @@ input.on("line", (line) => {
   }
   // Each message travels as its own HTTP request, so the gateway cannot connect a cancellation
   // to the request it names. Giving up that request here closes its connection, which does.
-  if (request?.method === "notifications/cancelled") inFlight.get(request.params?.requestId)?.();
+  if (request?.method === "notifications/cancelled") inFlight.get(request.params?.requestId)?.drop();
   void forward(line, request).catch((error) => {
     if (error === DROPPED) return;
     emitError(request?.id ?? null, `Codex Companion unavailable: ${error.message}`);
@@ -67,9 +72,12 @@ async function forward(line, request) {
   let dropped = false;
   const tracked = request?.id !== undefined && request?.method !== undefined;
   if (tracked) {
-    inFlight.set(request.id, () => {
-      dropped = true;
-      controller.abort();
+    inFlight.set(request.id, {
+      endless: isSubscription(request),
+      drop: () => {
+        dropped = true;
+        controller.abort();
+      }
     });
   }
   try {
@@ -142,7 +150,7 @@ async function exchange(line, request, controller) {
     // connection lives, not that the request makes progress, so only real events (and one
     // still arriving) count as activity. A subscription is the exception: it is meant to stay
     // quiet until something changes.
-    const quietByDesign = request?.method === "subscriptions/listen";
+    const quietByDesign = isSubscription(request);
     const decoder = new TextDecoder("utf8");
     let pending = "";
     try {

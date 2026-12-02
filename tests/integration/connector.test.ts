@@ -280,8 +280,8 @@ test("connector lets go of an open request when its client cancels it or goes aw
   await waitFor(() => !open.has(2), 3_000);
   assert.deepEqual([...open], [1]);
 
-  // When the client closes the connector's input, nothing is left to deliver to: the
-  // connector ends its remaining requests and exits instead of holding them until a timeout.
+  // A client that closes the connector's input asks for nothing more. Its subscription would
+  // stay open for ever, so the connector ends it and exits instead of holding on to it.
   stdin.end();
   const exited = await Promise.race([
     done.then(() => "exited"),
@@ -290,6 +290,26 @@ test("connector lets go of an open request when its client cancels it or goes aw
   assert.equal(exited, "exited");
   await waitFor(() => open.size === 0, 3_000);
   assert.deepEqual(lines.map((line) => line.text), []);
+});
+
+test("a request made before the client closed its input is still answered", async (t) => {
+  // A command that pipes one request in closes its side at once and then reads the answer.
+  const lines: Line[] = [];
+  const { stdin, done } = await withConnector(
+    t,
+    (req, res) => {
+      req.resume();
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(": accepted\n\n");
+      setTimeout(() => res.end(`data: ${JSON.stringify({ jsonrpc: "2.0", id: 8, result: { ok: true } })}\n\n`), 300);
+    },
+    {},
+    (line) => lines.push(line)
+  );
+  stdin.end(`${JSON.stringify({ jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "status" } })}\n`);
+  await done;
+  await waitFor(() => lines.length > 0, 3_000);
+  assert.deepEqual(lines.map((line) => JSON.parse(line.text)), [{ jsonrpc: "2.0", id: 8, result: { ok: true } }]);
 });
 
 test("connector hands a protocol error from the gateway to the client as it is", async (t) => {
