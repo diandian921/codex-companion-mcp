@@ -401,6 +401,10 @@ CI 在 Ubuntu、macOS 和 Windows 上各跑一遍上面三步。在 Windows 宿�
 验证过：隔离 Codex 主目录要创建文件符号链接，普通 Windows 账号没有这个权限。依赖它的用例
 在没有该权限的账号下会跳过，在 CI 的 Windows 运行机上（有该权限）照常执行。
 
+插件自带一份打包好的 daemon（`claude-plugin/runtime/`），这样只装插件就能运行。它由
+`npm run bundle` 从 `src/`、`skills/` 和 vendored Codex 客户端生成，并随仓库提交；改动这些
+来源后要重新生成并一起提交。CI 用 `npm run bundle:check` 确认提交的内容与来源一致。
+
 真实 E2E：
 
 ```bash
