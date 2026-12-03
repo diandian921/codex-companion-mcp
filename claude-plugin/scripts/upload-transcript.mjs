@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { ensureOwnDaemon, gatewaySetup, readToken } from "./gateway-client.mjs";
+import { ensureOwnDaemon, gatewaySetup, readToken, revokedMessage } from "./gateway-client.mjs";
 import { localGatewayUrl } from "./local-gateway-url.mjs";
 
 const source = resolveSource(process.argv[2]);
@@ -17,6 +17,7 @@ const response = await fetch(uploadUrl, {
   duplex: "half"
 });
 const body = await response.text();
+if (setup.ownDaemon && response.status === 401) throw new Error(revokedMessage(setup));
 if (!response.ok) throw new Error(`Transcript upload failed (HTTP ${response.status}): ${body.slice(0, 300)}`);
 const result = JSON.parse(body);
 process.stdout.write(`${JSON.stringify({ uploadId: result.uploadId })}\n`);

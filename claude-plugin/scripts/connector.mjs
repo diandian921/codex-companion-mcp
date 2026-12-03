@@ -1,6 +1,6 @@
 import readline from "node:readline";
 
-import { ensureOwnDaemon, gatewaySetup, readToken } from "./gateway-client.mjs";
+import { ensureOwnDaemon, gatewaySetup, readToken, revokedMessage } from "./gateway-client.mjs";
 
 const setup = gatewaySetup();
 const { url } = setup;
@@ -86,6 +86,15 @@ async function forward(line, request) {
     try {
       return await exchange(line, request, controller);
     } catch (error) {
+      // The plugin's own daemon proved who it is before the token was sent, so refusing it means
+      // the token this session holds was revoked. A token rotated since, as the message below
+      // asks, is the one to use now; a refused request reached nothing, so it is sent again.
+      if (!dropped && setup.ownDaemon && error.status === 401) {
+        const current = readToken(setup);
+        if (current === token) throw new Error(revokedMessage(setup));
+        token = current;
+        return await exchange(line, request, controller);
+      }
       // The plugin's own daemon exits when idle. Nothing listening means the request reached no
       // one, so after starting the daemon again it can be sent once more.
       if (dropped || !setup.ownDaemon || !error.unreachable) throw error;
@@ -144,7 +153,7 @@ async function exchange(line, request, controller) {
       // answer to this request and goes to the client as it is. Anything else is the gateway
       // failing.
       if (!response.ok && !isJsonRpcError(body)) {
-        throw new Error(`gateway returned HTTP ${response.status}: ${body.slice(0, 500)}`);
+        throw Object.assign(new Error(`gateway returned HTTP ${response.status}: ${body.slice(0, 500)}`), { status: response.status });
       }
       emit(body);
       return;

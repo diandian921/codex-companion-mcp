@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash, createHmac } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { request } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -9,6 +10,7 @@ import test, { type TestContext } from "node:test";
 
 import { JobStore } from "../../src/jobs/job-store.js";
 import { stopProcessTree } from "../../src/platform/process-tree.js";
+import { revokeClientToken } from "../../src/server/client-tokens.js";
 import { DaemonLock } from "../../src/server/daemon-lock.js";
 import { startDaemon } from "../../src/server/main.js";
 import { removeAfterTests } from "../support/cleanup.js";
@@ -154,6 +156,34 @@ test("the daemon issues the host user's own token once and keeps it", async (t) 
     { profile: local?.profile, allowedRoots: local?.allowedRoots, capabilities: local?.capabilities },
     { profile: "local", allowedRoots: [], capabilities: ["review", "write", "transfer", "host_transfer_path"] }
   );
+});
+
+test("a revoked host user's token stays revoked when the daemon starts again", async (t) => {
+  // Long enough for a first connection on a busy machine to arrive before the daemon goes idle.
+  const { stateRoot, tokenFile, start, exitedWithin } = host(t, { idleMs: 5_000 });
+  const first = await start();
+  await first.daemon.close();
+  revokeClientToken({ clientId: "local", stateRoot });
+  const token = readFileSync(tokenFile, "utf8").trim();
+
+  const second = await start();
+  // Not issued again: the file still holds the revoked token, which is refused.
+  assert.equal(readFileSync(tokenFile, "utf8").trim(), token);
+  const refused = await fetch(`http://127.0.0.1:${second.port}/mcp`, {
+    method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: "{}"
+  });
+  assert.equal(refused.status, 401);
+  // It still proves to the plugin that it is the plugin's daemon, so that the plugin can tell a
+  // revoked token from a program that took the port.
+  const nonce = "0123456789abcdef".repeat(2);
+  const health = await (await fetch(`http://127.0.0.1:${second.port}/healthz?proof=${nonce}`)).json() as { proof?: string };
+  const key = createHash("sha256").update(token, "utf8").digest("hex");
+  assert.equal(health.proof, createHmac("sha256", key).update(nonce).digest("hex"));
+
+  const store = new JobStore(path.join(stateRoot, "jobs.sqlite3"));
+  t.after(() => store.close());
+  assert.equal(store.listClients().find((record) => record.clientId === "local")?.enabled, false);
+  assert.equal(await exitedWithin(second.idleExit, 15_000), true);
 });
 
 test("a daemon without an idle limit, as a service manager starts it, does not exit on its own", async (t) => {

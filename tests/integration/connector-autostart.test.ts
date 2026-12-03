@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 
+import { JobStore } from "../../src/jobs/job-store.js";
 import { stopProcessTree } from "../../src/platform/process-tree.js";
 import { removeAfterTests } from "../support/cleanup.js";
 
@@ -179,6 +180,40 @@ test("a transcript upload finds the host user's token", async (t) => {
   upload.stderr.on("data", (chunk) => { stderr += chunk; });
   assert.equal(await new Promise((resolve) => upload.once("exit", resolve)), 0, stderr);
   assert.match(JSON.parse(stdout.trim()).uploadId, /\S/);
+});
+
+test("a revoked host user's token stays revoked, and the connector says how to enable it again", async (t) => {
+  const { env, localToken, setup, session } = await host(t);
+  const { call } = session();
+  assert.equal((await call()).result?.structuredContent?.profile, "local");
+  // The plugin's own command line, as the user runs it.
+  const cli = (...args: string[]) => execFileSync(process.execPath, [path.join(scripts, "..", "runtime", "dist", "cli", "main.js"), ...args], { env, encoding: "utf8" });
+  cli("token", "revoke", "local");
+
+  // A session already running learns it on its next call, and a new one when it starts; the
+  // token is not issued anew, whether the daemon is still running or is started again.
+  const told = [(await call()).error?.message ?? "", (await setup()).answer?.error?.message ?? ""];
+  for (const refused of told) {
+    assert.match(refused, /was revoked/);
+    assert.match(refused, /CODEX_COMPANION_AUTOSTART=0/);
+  }
+
+  // What it says to run enables it again, for the session that was told as for a new one.
+  const command = told[0]!.match(/token rotate local "([^"]+)"((?: --[a-z-]+=\S+)+)/);
+  assert.ok(command, told[0]);
+  assert.equal(command[1], localToken);
+  cli("token", "rotate", "local", command[1]!, ...command[2]!.trim().split(" "));
+  // With what the daemon itself gives the host user's client, at once and not only after the
+  // daemon's next start.
+  const store = new JobStore(path.join(env.CODEX_COMPANION_STATE_ROOT!, "jobs.sqlite3"));
+  const local = store.listClients().find((record) => record.clientId === "local");
+  store.close();
+  assert.deepEqual(
+    { enabled: local?.enabled, profile: local?.profile, capabilities: local?.capabilities, maxActiveJobs: local?.maxActiveJobs },
+    { enabled: true, profile: "local", capabilities: ["review", "write", "transfer", "host_transfer_path"], maxActiveJobs: 2 }
+  );
+  assert.equal((await call()).result?.structuredContent?.profile, "local");
+  assert.equal((await setup()).answer?.result?.structuredContent?.profile, "local");
 });
 
 test("a host that is set up otherwise gets no daemon from the plugin", async (t) => {

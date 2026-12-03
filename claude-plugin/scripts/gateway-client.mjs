@@ -94,6 +94,22 @@ async function check(setup) {
   return body?.proof === expected ? "ours" : "other";
 }
 
+/**
+ * What to tell the user when the plugin's own daemon refuses the host user's token: having
+ * proved who it is, it refuses only a token that was revoked, which it does not issue again.
+ */
+export function revokedMessage(setup, env = process.env) {
+  const cli = path.join(import.meta.dirname, "..", "runtime", "dist", "cli", "main.js");
+  // The daemon keeps its clients in its state root; the command must reach the same one.
+  const stateRoot = env.CODEX_COMPANION_STATE_ROOT
+    ? ` with CODEX_COMPANION_STATE_ROOT=${env.CODEX_COMPANION_STATE_ROOT} set`
+    : "";
+  return "This computer's Codex Companion token (client local) was revoked. To enable it again, run" +
+    `${stateRoot}: node "${cli}" token rotate local "${setup.tokenFile}" --profile=local --max-active=2 ` +
+    "--capabilities=review,write,transfer,host_transfer_path . To keep the plugin from starting its daemon " +
+    "instead, set CODEX_COMPANION_AUTOSTART=0.";
+}
+
 function notOurs(setup) {
   return `Something else answers on port ${setup.url.port || "80"} and cannot prove it is your Codex Companion ` +
     "daemon; your token is not sent to it. Stop that program, or set CODEX_COMPANION_URL to another port.";

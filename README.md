@@ -107,9 +107,13 @@ task/review → jobId → status（阻塞并推送进度）→ result → 汇报
 `CODEX_COMPANION_TOKEN_FILE`、在容器里、网关地址不是 `127.0.0.1` 或 `localhost`、装有 macOS
 常驻服务，或设置了 `CODEX_COMPANION_AUTOSTART=0`。需要 Node.js 22.13+。
 
-要停用这个本机 client，请设置 `CODEX_COMPANION_AUTOSTART=0`：`token revoke local` 会在下次
-自动拉起时被重新签发。之后改用 `install` 安装 macOS 常驻服务前，先等插件拉起的 daemon 空闲
-退出（或结束它）：两者共用 `~/.codex-companion`，同一时间只能有一个在运行。
+要停用这个本机 client，用插件自带的命令行撤销它：
+`node <插件目录>/runtime/dist/cli/main.js token revoke local`。撤销一直有效：daemon 不会再为它
+签发 token，连接器会报告 token 已被撤销，并给出重新启用的完整命令（`token rotate local …
+--profile=local`）；执行后，正在进行的会话在下一次调用时就改用新 token，不必重开。要让插件根本
+不拉起 daemon，设置 `CODEX_COMPANION_AUTOSTART=0`。之后改用
+`install` 安装 macOS 常驻服务前，先等插件拉起的 daemon 空闲退出（或结束它）：两者共用
+`~/.codex-companion`，同一时间只能有一个在运行。
 
 ## 快速安装
 
