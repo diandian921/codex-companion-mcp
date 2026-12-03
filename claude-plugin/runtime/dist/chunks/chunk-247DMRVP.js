@@ -543,6 +543,58 @@ function createWorkerExecutor(options) {
     child.send({ type: "run", job, backend: options.backend });
   });
 }
+function createWorkerProbe(options) {
+  const running = /* @__PURE__ */ new Set();
+  return {
+    probe: (codexHome) => probeInWorker(options, running, codexHome),
+    close() {
+      for (const child of running) {
+        try {
+          if (child.pid) stopProcessTree(child.pid, true);
+        } catch {
+        }
+      }
+    }
+  };
+}
+function probeInWorker(options, running, codexHome) {
+  return new Promise((resolve) => {
+    const unavailable = (detail) => ({ available: false, authenticated: false, codexVersion: "unknown", backend: "app-server", detail });
+    let settled = false;
+    const child = fork(path2.resolve(options.workerEntry), ["--companion-probe"], {
+      detached: true,
+      stdio: ["ignore", "ignore", "pipe", "ipc"],
+      env: minimalWorkerEnv(options.env ?? process.env)
+    });
+    running.add(child);
+    let stderr = "";
+    child.stderr?.setEncoding("utf8");
+    child.stderr?.on("data", (chunk) => {
+      stderr = `${stderr}${chunk}`.slice(-2e3);
+    });
+    const settle = (probe) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(probe);
+    };
+    const timer = setTimeout(() => {
+      settle(unavailable("Checking Codex took too long."));
+      try {
+        if (child.pid) stopProcessTree(child.pid, true);
+      } catch {
+      }
+    }, options.timeoutMs ?? 6e4);
+    timer.unref();
+    child.on("message", (raw) => {
+      if (raw.type === "probe" && raw.probe) settle(raw.probe);
+    });
+    child.on("error", (error) => settle(unavailable(error.message)));
+    child.once("exit", () => running.delete(child));
+    child.on("exit", (code) => settle(unavailable(`Checking Codex failed (${code}).${stderr.trim() ? ` ${stderr.trim()}` : ""}`)));
+    child.send({ type: "probe", backend: options.backend, ...codexHome ? { codexHome } : {} });
+  });
+}
 var PROXY_ENV_NAMES = [
   "HTTPS_PROXY",
   "HTTP_PROXY",
@@ -890,10 +942,10 @@ function mergeDefs(...defs) {
 function cloneDef(schema) {
   return mergeDefs(schema._zod.def);
 }
-function getElementAtPath(obj, path4) {
-  if (!path4)
+function getElementAtPath(obj, path5) {
+  if (!path5)
     return obj;
-  return path4.reduce((acc, key) => acc?.[key], obj);
+  return path5.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -1302,11 +1354,11 @@ function explicitlyAborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path4, issues) {
+function prefixIssues(path5, issues) {
   return issues.map((iss) => {
     var _a3;
     (_a3 = iss).path ?? (_a3.path = []);
-    iss.path.unshift(path4);
+    iss.path.unshift(path5);
     return iss;
   });
 }
@@ -1453,16 +1505,16 @@ function flattenError(error, mapper = (issue2) => issue2.message) {
 }
 function formatError(error, mapper = (issue2) => issue2.message) {
   const fieldErrors = { _errors: [] };
-  const processError = (error2, path4 = []) => {
+  const processError = (error2, path5 = []) => {
     for (const issue2 of error2.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path4, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path5, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path4, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path5, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path4, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path5, ...issue2.path]);
       } else {
-        const fullpath = [...path4, ...issue2.path];
+        const fullpath = [...path5, ...issue2.path];
         if (fullpath.length === 0) {
           fieldErrors._errors.push(mapper(issue2));
         } else {
@@ -6114,6 +6166,7 @@ var ttlDaysSchema = number2().finite().gt(0).max(3650);
 var cancelGraceSchema = number2().finite().int().min(0).max(6e4);
 var statusWaitSchema = number2().finite().int().min(1).max(6e5);
 var retentionIntervalSchema = number2().finite().int().min(1e3).max(7 * 24 * 60 * 60 * 1e3);
+var idleExitSchema = number2().finite().int().min(100).max(24 * 60 * 60 * 1e3);
 function parseDaemonConfig(env = process.env) {
   const home = path3.resolve(env.HOME ?? os.homedir());
   const projectRoot = path3.resolve(env.CODEX_COMPANION_PROJECT_ROOT ?? process.cwd());
@@ -6154,6 +6207,8 @@ function parseDaemonConfig(env = process.env) {
       60 * 60 * 1e3,
       retentionIntervalSchema
     ),
+    ...env.CODEX_COMPANION_IDLE_EXIT_MS === void 0 ? {} : { idleExitMs: numericEnv(env, "CODEX_COMPANION_IDLE_EXIT_MS", 0, idleExitSchema) },
+    ...env.CODEX_COMPANION_LOCAL_TOKEN_FILE ? { localTokenFile: path3.resolve(env.CODEX_COMPANION_LOCAL_TOKEN_FILE) } : {},
     supportedCodexVersion: [...new Set(supportedCodexVersions)].join(","),
     versionMode
   };
@@ -6168,6 +6223,174 @@ function numericEnv(env, key, fallback, schema) {
     throw new Error(`${key} is invalid: ${detail}`);
   }
   return result.data;
+}
+
+// src/server/client-tokens.ts
+import { randomBytes } from "node:crypto";
+import { chmodSync, mkdirSync as mkdirSync2, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import os2 from "node:os";
+import path4 from "node:path";
+function generateClientToken(options) {
+  const resolved = resolveClientTokenOptions(options);
+  const { clientId, stateRoot, tokenFile, capabilities, allowedRoots, maxActiveJobs, profile } = resolved;
+  prepareTokenDirectories(resolved);
+  const token = randomBytes(32).toString("base64url");
+  const stagedTokenFile = stageTokenWrite(tokenFile, `${token}
+`);
+  let store;
+  let previous;
+  let tokenFileCommitted = false;
+  try {
+    store = new JobStore(path4.join(stateRoot, "jobs.sqlite3"));
+    previous = store.listClients().find((record2) => record2.clientId === clientId);
+    previous = reconcilePendingRotation(store, previous, tokenFile);
+    requireSameProfile(previous, profile);
+    const next = {
+      clientId,
+      tokenHash: hashToken(token),
+      enabled: true,
+      capabilities,
+      allowedRoots,
+      maxActiveJobs,
+      profile
+    };
+    store.upsertClient(previous ? { ...next, tokenHash: previous.tokenHash, pendingTokenHash: next.tokenHash } : next);
+    commitStagedToken(stagedTokenFile, tokenFile);
+    tokenFileCommitted = true;
+    store.upsertClient(next);
+    return { clientId, tokenFile };
+  } catch (error) {
+    if (store && !tokenFileCommitted) {
+      try {
+        if (previous) store.upsertClient(previous);
+        else store.deleteClient(clientId);
+      } catch {
+      }
+    }
+    throw error;
+  } finally {
+    store?.close();
+    rmSync(stagedTokenFile, { force: true });
+  }
+}
+function ensureClientToken(options) {
+  const resolved = resolveClientTokenOptions(options);
+  prepareTokenDirectories(resolved);
+  const store = new JobStore(path4.join(resolved.stateRoot, "jobs.sqlite3"));
+  let usable = false;
+  try {
+    let record2 = store.listClients().find((candidate) => candidate.clientId === resolved.clientId);
+    record2 = reconcilePendingRotation(store, record2, resolved.tokenFile);
+    const fileHash = readTokenHash(resolved.tokenFile);
+    requireSameProfile(record2, resolved.profile);
+    usable = Boolean(record2?.enabled && fileHash && record2.tokenHash === fileHash);
+    if (usable && record2) {
+      const desired = {
+        ...record2,
+        capabilities: resolved.capabilities,
+        allowedRoots: resolved.allowedRoots,
+        maxActiveJobs: resolved.maxActiveJobs,
+        profile: resolved.profile,
+        enabled: true
+      };
+      if (!samePolicy(record2, desired)) store.upsertClient(desired);
+    }
+  } finally {
+    store.close();
+  }
+  if (usable) return { clientId: resolved.clientId, tokenFile: resolved.tokenFile, rotated: false };
+  return { ...generateClientToken(resolved), rotated: true };
+}
+function resolveClientTokenOptions(options) {
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(options.clientId)) throw new Error("Invalid client id.");
+  const stateRoot = path4.resolve(options.stateRoot ?? path4.join(os2.homedir(), ".codex-companion"));
+  const tokenFile = path4.resolve(
+    options.tokenFile ?? path4.join(os2.homedir(), ".config", "codex-companion", "token")
+  );
+  const capabilities = options.capabilities ?? ["review", "write", "transfer"];
+  const profile = options.profile ?? "sandboxed";
+  const allowedRoots = [...new Set(options.allowedRoots ?? (profile === "local" ? [] : ["/workspace"]))];
+  const maxActiveJobs = options.maxActiveJobs ?? 1;
+  if (profile !== "local" && allowedRoots.length === 0) throw new Error("At least one allowed root is required.");
+  if (profile === "local" && options.workspaceRoot && isInside(options.workspaceRoot, tokenFile)) {
+    throw new Error("The token of a local client must be kept outside the shared workspace.");
+  }
+  if (allowedRoots.some((root) => !path4.isAbsolute(root))) {
+    throw new Error("Allowed roots must be absolute paths.");
+  }
+  if (!Number.isInteger(maxActiveJobs) || maxActiveJobs < 1 || maxActiveJobs > 2) {
+    throw new Error("maxActiveJobs must be 1 or 2.");
+  }
+  return { clientId: options.clientId, stateRoot, tokenFile, capabilities, allowedRoots, maxActiveJobs, profile };
+}
+function requireSameProfile(record2, profile) {
+  const current = record2?.profile ?? "sandboxed";
+  if (record2?.enabled && current !== profile) {
+    throw new Error(
+      `Client ${record2.clientId} has profile ${current}; a client's profile cannot change. Pass --profile=${current}, or revoke it and create a client with a new id.`
+    );
+  }
+}
+function isInside(directory, file) {
+  const real = (target) => {
+    try {
+      return realpathSync.native(target);
+    } catch {
+      const parent = path4.dirname(target);
+      return parent === target ? target : path4.join(real(parent), path4.basename(target));
+    }
+  };
+  const relative = path4.relative(real(path4.resolve(directory)), real(path4.resolve(file)));
+  return relative !== "" && relative !== ".." && !relative.startsWith(`..${path4.sep}`) && !path4.isAbsolute(relative);
+}
+function prepareTokenDirectories(options) {
+  mkdirSync2(options.stateRoot, { recursive: true, mode: 448 });
+  mkdirSync2(path4.dirname(options.tokenFile), { recursive: true, mode: 448 });
+}
+function revokeClientToken(options) {
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(options.clientId)) throw new Error("Invalid client id.");
+  const stateRoot = path4.resolve(options.stateRoot ?? path4.join(os2.homedir(), ".codex-companion"));
+  const store = new JobStore(path4.join(stateRoot, "jobs.sqlite3"));
+  try {
+    return store.revokeClient(options.clientId);
+  } finally {
+    store.close();
+  }
+}
+function stageTokenWrite(file, content) {
+  const temporary = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  writeFileSync(temporary, content, { mode: 384 });
+  chmodSync(temporary, 384);
+  return temporary;
+}
+function commitStagedToken(temporary, file) {
+  renameSync(temporary, file);
+}
+function reconcilePendingRotation(store, record2, tokenFile) {
+  if (!record2?.pendingTokenHash) return record2;
+  let fileHash;
+  try {
+    fileHash = hashToken(readFileSync(tokenFile, "utf8").trim());
+  } catch {
+  }
+  const { pendingTokenHash, ...stableRecord } = record2;
+  const reconciled = {
+    ...stableRecord,
+    tokenHash: fileHash === pendingTokenHash ? pendingTokenHash : record2.tokenHash
+  };
+  store.upsertClient(reconciled);
+  return reconciled;
+}
+function readTokenHash(tokenFile) {
+  try {
+    const token = readFileSync(tokenFile, "utf8").trim();
+    return token ? hashToken(token) : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function samePolicy(left, right) {
+  return left.enabled === right.enabled && left.maxActiveJobs === right.maxActiveJobs && JSON.stringify(left.capabilities ?? []) === JSON.stringify(right.capabilities ?? []) && JSON.stringify(left.allowedRoots ?? []) === JSON.stringify(right.allowedRoots ?? []);
 }
 
 export {
@@ -6213,10 +6436,13 @@ export {
   CLIENT_PROFILES,
   parseProfile,
   TokenAuthenticator,
-  hashToken,
   JobStore,
   createWorkerExecutor,
+  createWorkerProbe,
   PROXY_ENV_NAMES,
   ReadinessGate,
-  parseDaemonConfig
+  parseDaemonConfig,
+  generateClientToken,
+  ensureClientToken,
+  revokeClientToken
 };
