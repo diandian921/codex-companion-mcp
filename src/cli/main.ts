@@ -1,9 +1,9 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 
-import { renderLaunchAgent } from "../deploy/launch-agent.js";
+import { renderLaunchAgent, writeLaunchAgent } from "../deploy/launch-agent.js";
 import { doctor } from "../server/doctor.js";
 import { ensureClientToken, generateClientToken, revokeClientToken } from "../server/token-cli.js";
 import { parseDaemonConfig } from "../server/config.js";
@@ -100,10 +100,9 @@ function install(): void {
     proxyEnv
   });
   // A proxy URL can carry a user name and password, so a plist that holds one is kept private
-  // to its owner. The mode option only applies when the file is created, hence the chmod.
+  // to its owner.
   const plistMode = Object.keys(proxyEnv).length > 0 ? 0o600 : 0o644;
-  writeFileSync(plistPath, plist, { mode: plistMode });
-  chmodSync(plistPath, plistMode);
+  writeLaunchAgent(plistPath, plist, plistMode);
   spawnSync("launchctl", ["bootout", domain, plistPath], { stdio: "ignore" });
   run("launchctl", ["bootstrap", domain, plistPath]);
   console.log(`Installed ${LABEL}. Use the plugin at ${projectRoot}/claude-plugin.`);
