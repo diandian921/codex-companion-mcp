@@ -49,7 +49,7 @@ import {
   union,
   unknown,
   url
-} from "../chunks/chunk-FLKBHQUR.js";
+} from "../chunks/chunk-5GU6H5QH.js";
 import {
   AppServerBackend,
   CompanionError,
@@ -20612,7 +20612,7 @@ function startDaemon(env = process.env, options = {}) {
       { mode: config2.versionMode }
     );
     if (config2.localTokenFile) {
-      ensureClientToken({
+      const local = ensureClientToken({
         clientId: "local",
         stateRoot,
         tokenFile: config2.localTokenFile,
@@ -20621,7 +20621,8 @@ function startDaemon(env = process.env, options = {}) {
         allowedRoots: [],
         maxActiveJobs: 2,
         workspaceRoot: hostRoot
-      });
+      }, { keepRevoked: true });
+      if (local.revoked) console.error("codex-companion-mcp: the host user's client local is revoked; no token is issued for it");
     }
     const store = new JobStore(path9.join(stateRoot, "jobs.sqlite3"), {
       resultTtlMs: config2.resultTtlMs
@@ -20680,9 +20681,11 @@ function startDaemon(env = process.env, options = {}) {
       getReadiness: () => readiness.snapshot(),
       // A daemon that issues the host user's token proves it holds it: an HMAC of the caller's
       // nonce keyed with the token's hash, which the caller can compute from its token file.
+      // A revoked token still proves it, so that the plugin can say it was revoked instead of
+      // taking the daemon for a program that took its port.
       ...config2.localTokenFile ? {
         proveIdentity: (nonce) => {
-          const local = store.listClients().find((record2) => record2.clientId === "local" && record2.enabled);
+          const local = store.listClients().find((record2) => record2.clientId === "local");
           return local ? createHmac("sha256", local.tokenHash).update(nonce).digest("hex") : void 0;
         }
       } : {},

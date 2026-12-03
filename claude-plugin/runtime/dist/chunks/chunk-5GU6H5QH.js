@@ -6254,7 +6254,7 @@ function generateClientToken(options) {
       maxActiveJobs,
       profile
     };
-    store.upsertClient(previous ? { ...next, tokenHash: previous.tokenHash, pendingTokenHash: next.tokenHash } : next);
+    store.upsertClient(previous?.enabled ? { ...next, tokenHash: previous.tokenHash, pendingTokenHash: next.tokenHash } : next);
     commitStagedToken(stagedTokenFile, tokenFile);
     tokenFileCommitted = true;
     store.upsertClient(next);
@@ -6273,7 +6273,7 @@ function generateClientToken(options) {
     rmSync(stagedTokenFile, { force: true });
   }
 }
-function ensureClientToken(options) {
+function ensureClientToken(options, { keepRevoked = false } = {}) {
   const resolved = resolveClientTokenOptions(options);
   prepareTokenDirectories(resolved);
   const store = new JobStore(path4.join(resolved.stateRoot, "jobs.sqlite3"));
@@ -6281,6 +6281,9 @@ function ensureClientToken(options) {
   try {
     let record2 = store.listClients().find((candidate) => candidate.clientId === resolved.clientId);
     record2 = reconcilePendingRotation(store, record2, resolved.tokenFile);
+    if (keepRevoked && record2 && !record2.enabled) {
+      return { clientId: resolved.clientId, tokenFile: resolved.tokenFile, rotated: false, revoked: true };
+    }
     const fileHash = readTokenHash(resolved.tokenFile);
     requireSameProfile(record2, resolved.profile);
     usable = Boolean(record2?.enabled && fileHash && record2.tokenHash === fileHash);
