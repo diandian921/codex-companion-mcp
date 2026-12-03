@@ -17,7 +17,7 @@ const MAX_MCP_BODY_BYTES = 4 * 1024 * 1024;
 
 export function createHttpGateway(options: {
   authenticator: TokenAuthenticator;
-  createServer: (client: ClientTokenRecord) => McpServer;
+  createServer: (client: ClientTokenRecord) => McpServer | Promise<McpServer>;
   uploadStore?: UploadStore;
   getReadiness?: () => ReadinessState | undefined;
 }): Server {
@@ -165,7 +165,7 @@ function logFailure(req: IncomingMessage, error: unknown): void {
  * An error message as one bounded log line. Messages can quote what a client sent (a tool
  * name, a task id), so line breaks and length are not left to the client.
  */
-function logLine(error: unknown): string {
+export function logLine(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   return message.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 300);
 }
