@@ -86,7 +86,34 @@ task/review → jobId → status（阻塞并推送进度）→ result → 汇报
 - 容器内已安装 Claude Code；下面示例的容器名为 `cc`，用户 HOME 为
   `/home/claude`。
 
+## 本机直接使用：只装插件
+
+只在本机使用、不经容器时，装上插件即可，不必构建仓库或安装常驻服务。插件的连接器发现
+本机没有在运行的 daemon 时，会拉起插件自带的那份（`claude-plugin/runtime/`）：
+
+- 第一次启动时 daemon 为本机用户签发一个 `local` 档位的 token，存到
+  `~/.config/codex-companion/local-token`；之后启动沿用它。这个 token 能让 Codex 在宿主任意
+  目录工作，并使用你自己的 `~/.codex` 配置（见“Client 档位”）。
+- daemon 在既没有请求、也没有排队或运行中的作业满 15 分钟后自行退出；会话里的下一次调用会
+  把它重新拉起，不必重开会话。`CODEX_COMPANION_IDLE_EXIT_MS` 可以改这个时长（最少 100 ms，
+  不能关闭；要它一直运行，就设一个很大的值，或改用常驻服务）。
+- 连接器只把 token 发给能证明自己持有这个 token 的 daemon：它向 `/healthz` 发一个随机数，
+  daemon 用 token 的哈希对它做 HMAC 回答。若端口上是别的程序，连接器报错并且不发送 token。
+- `/codex-mcp:transfer` 与 Stop gate 用同一份 token，同样适用上述规则。
+- 状态与日志在 `~/.codex-companion/`，日志是 `logs/daemon.log`。
+
+以下情况连接器不会自己拉起 daemon，而是照旧连接已配置好的那个：存在
+`~/.config/codex-companion/token`（手工或 `install` 配置过）、设置了
+`CODEX_COMPANION_TOKEN_FILE`、在容器里、网关地址不是 `127.0.0.1` 或 `localhost`、装有 macOS
+常驻服务，或设置了 `CODEX_COMPANION_AUTOSTART=0`。需要 Node.js 22.13+。
+
+要停用这个本机 client，请设置 `CODEX_COMPANION_AUTOSTART=0`：`token revoke local` 会在下次
+自动拉起时被重新签发。之后改用 `install` 安装 macOS 常驻服务前，先等插件拉起的 daemon 空闲
+退出（或结束它）：两者共用 `~/.codex-companion`，同一时间只能有一个在运行。
+
 ## 快速安装
+
+以下步骤用于容器经网关访问宿主的场景，或者希望 daemon 作为常驻服务运行时。
 
 ### 1. 构建并安装宿主 daemon
 
@@ -370,7 +397,7 @@ docker exec cc /home/claude/.npm-global/bin/claude plugin install codex-mcp@code
 最后新开 Claude Code 会话。可以用以下方式确认新增文件确实进入缓存：
 
 ```bash
-docker exec cc test -f /home/claude/.claude/plugins/cache/codex-companion-local/codex-mcp/0.1.4/scripts/local-gateway-url.mjs
+docker exec cc test -f /home/claude/.claude/plugins/cache/codex-companion-local/codex-mcp/0.1.5/scripts/local-gateway-url.mjs
 ```
 
 依赖或 vendored runtime 升级还必须运行：
