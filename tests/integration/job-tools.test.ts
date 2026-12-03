@@ -15,10 +15,11 @@ import { WorkspacePolicy } from "../../src/policy/workspace-policy.js";
 import { CompanionService } from "../../src/service/companion-service.js";
 import { ArtifactStore } from "../../src/artifacts/artifact-store.js";
 import { UploadStore } from "../../src/transfer/upload-store.js";
+import { removeAfterTests } from "../support/cleanup.js";
 
 test("review returns quickly and status/result survive the original MCP call", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-tools-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   let release!: () => void;
   const backend: CodexBackend = {
     async probe() {
@@ -120,7 +121,7 @@ test("review returns quickly and status/result survive the original MCP call", a
 
 test("Stop gate MCP acquisition is atomic and available to review-only clients", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-stop-gate-tool-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const requests: Array<{ readOnly?: boolean; prompt: string }> = [];
   const backend: CodexBackend = {
     async probe() {
@@ -192,7 +193,7 @@ test("Stop gate does not reuse a completed verdict after the repository changes"
   const root = mkdtempSync(path.join(tmpdir(), "companion-stop-gate-workspace-"));
   const repo = path.join(root, "repo");
   mkdirSync(repo);
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   execFileSync("git", ["init", "-q"], { cwd: repo });
   writeFileSync(path.join(repo, "marker.txt"), "before\n");
   execFileSync("git", ["add", "marker.txt"], { cwd: repo });
@@ -268,10 +269,10 @@ test("Stop gate does not reuse a completed verdict after the repository changes"
 
 test("service re-enqueues persisted queued jobs but never re-runs interrupted jobs", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-recovery-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const store = new JobStore(path.join(root, "jobs.sqlite3"));
   t.after(() => store.close());
-  const canonicalRoot = realpathSync(root);
+  const canonicalRoot = realpathSync.native(root);
   const queued = store.create({
     ownerClientId: "client",
     tool: "task",
@@ -309,7 +310,7 @@ test("service re-enqueues persisted queued jobs but never re-runs interrupted jo
 
 test("large terminal results become owner-bound bounded artifacts", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-artifact-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const store = new JobStore(path.join(root, "jobs.sqlite3"));
   t.after(() => store.close());
   const job = store.create({ ownerClientId: "owner", tool: "task", repoRoot: root });
@@ -408,7 +409,7 @@ test("an artifact can be read as text chunks that never split a character", (t) 
 
 test("MCP result stays bounded and never re-embeds a large partial result", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-bounded-result-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const store = new JobStore(path.join(root, "jobs.sqlite3"));
   t.after(() => store.close());
   const job = store.create({
@@ -472,11 +473,11 @@ test("MCP result stays bounded and never re-embeds a large partial result", asyn
 
 test("a queued Job revalidates its repo and rejects a symlink swap before execution", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-toctou-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   mkdirSync(path.join(root, "first"));
   mkdirSync(path.join(root, "queued"));
   const outside = mkdtempSync(path.join(tmpdir(), "companion-outside-"));
-  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  removeAfterTests(outside);
   const store = new JobStore(path.join(root, "jobs.sqlite3"));
   t.after(() => store.close());
   let release!: () => void;
@@ -501,7 +502,8 @@ test("a queued Job revalidates its repo and rejects a symlink swap before execut
   const queued = service.submitTask("client", { cwd: "/workspace/queued", prompt: "queued" });
   await eventually(async () => service.status("client", first.jobId).status === "running");
   rmSync(path.join(root, "queued"), { recursive: true, force: true });
-  symlinkSync(outside, path.join(root, "queued"));
+  // (A junction needs no privilege on Windows; elsewhere this is a plain symlink.)
+  symlinkSync(outside, path.join(root, "queued"), "junction");
   release();
   await eventually(async () => service.status("client", queued.jobId).status === "failed");
   assert.equal(executed.length, 1);
@@ -509,8 +511,8 @@ test("a queued Job revalidates its repo and rejects a symlink swap before execut
 });
 
 test("different subdirectories of one Git repository share the same repo lock", async (t) => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-repo-root-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "companion-repo-root-")));
+  removeAfterTests(root);
   execFileSync("git", ["init", "-q"], { cwd: root });
   mkdirSync(path.join(root, "a"));
   mkdirSync(path.join(root, "b"));
@@ -547,7 +549,7 @@ test("different subdirectories of one Git repository share the same repo lock", 
 
 test("a review-only MCP client cannot start a write task", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-readonly-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const backend: CodexBackend = {
     async probe() {
       return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" };
@@ -599,7 +601,7 @@ test("a review-only MCP client cannot start a write task", async (t) => {
 
 test("another authorized client can resume an explicitly shared thread but not a private one", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-shared-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const backend: CodexBackend = {
     async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
     async review() { throw new Error("unused"); },
@@ -632,11 +634,11 @@ test("another authorized client can resume an explicitly shared thread but not a
 });
 
 test("client roots are checked after symlink resolution and also constrain shared resume", async (t) => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-client-roots-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "companion-client-roots-")));
+  removeAfterTests(root);
   mkdirSync(path.join(root, "team-a"));
   mkdirSync(path.join(root, "team-b"));
-  symlinkSync(path.join(root, "team-b"), path.join(root, "team-a", "escape"));
+  symlinkSync(path.join(root, "team-b"), path.join(root, "team-a", "escape"), "junction");
   const backend: CodexBackend = {
     async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
     async review() { throw new Error("unused"); },
@@ -667,8 +669,8 @@ test("client roots are checked after symlink resolution and also constrain share
 });
 
 test("a transferred thread can only resume read-only", async (t) => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-transfer-resume-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "companion-transfer-resume-")));
+  removeAfterTests(root);
   const requests: Array<{ readOnly?: boolean }> = [];
   const backend: CodexBackend = {
     async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
@@ -700,8 +702,8 @@ test("a transferred thread can only resume read-only", async (t) => {
 });
 
 test("resuming a read-only thread with an explicit write request fails fast instead of downgrading", async (t) => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-resume-escalate-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "companion-resume-escalate-")));
+  removeAfterTests(root);
   const backend: CodexBackend = {
     async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
     async review() { throw new Error("unused"); },
@@ -725,8 +727,8 @@ test("resuming a read-only thread with an explicit write request fails fast inst
 });
 
 test("a running source thread cannot be resumed concurrently", async (t) => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-running-resume-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "companion-running-resume-")));
+  removeAfterTests(root);
   const store = new JobStore(path.join(root, "jobs.sqlite3"));
   t.after(() => store.close());
   const source = store.create({ ownerClientId: "owner", tool: "task", repoRoot: root, input: { cwd: root } });
@@ -748,8 +750,8 @@ test("a running source thread cannot be resumed concurrently", async (t) => {
 });
 
 test("cancelling a queued transfer removes its consumed upload", async (t) => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-transfer-cancel-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "companion-transfer-cancel-")));
+  removeAfterTests(root);
   const backend: CodexBackend = {
     async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
     async review() { throw new Error("unused"); },
@@ -787,7 +789,7 @@ test("cancelling a queued transfer removes its consumed upload", async (t) => {
 });
 
 test("cancelling a running transfer aborts the backend and removes its upload", async (t) => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-running-transfer-cancel-")));
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "companion-running-transfer-cancel-")));
   let receivedSignal: AbortSignal | undefined;
   const backend: CodexBackend = {
     async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
@@ -834,8 +836,8 @@ test("cancelling a running transfer aborts the backend and removes its upload", 
 });
 
 test("export_result writes an existing job result into the workspace without a rerun", async (t) => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-export-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "companion-export-")));
+  removeAfterTests(root);
   let taskRuns = 0;
   const backend: CodexBackend = {
     async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
@@ -881,8 +883,8 @@ test("export_result writes an existing job result into the workspace without a r
 });
 
 test("a job that dies mid-turn still surfaces its last full message as partialResult", async (t) => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-partial-svc-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "companion-partial-svc-")));
+  removeAfterTests(root);
   const backend: CodexBackend = {
     async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
     async review() { throw new Error("unused"); },
@@ -909,7 +911,7 @@ test("a job that dies mid-turn still surfaces its last full message as partialRe
 
 test("one status call blocks through progress events to terminal instead of returning early", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-status-block-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const backend: CodexBackend = {
     async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
     async review() { throw new Error("unused"); },
@@ -955,7 +957,7 @@ test("one status call blocks through progress events to terminal instead of retu
 
 test("a silent status long-poll still emits liveness heartbeats on the same request", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-heartbeat-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const backend: CodexBackend = {
     async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
     async review() { throw new Error("unused"); },
@@ -1005,8 +1007,8 @@ test("a silent status long-poll still emits liveness heartbeats on the same requ
 });
 
 test("recent_jobs recovers owned job ids without leaking prompts or crossing owners", async (t) => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-recent-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "companion-recent-")));
+  removeAfterTests(root);
   const backend: CodexBackend = {
     async probe() { return { available: true, authenticated: true, codexVersion: "test", backend: "app-server" }; },
     async review() { throw new Error("unused"); },

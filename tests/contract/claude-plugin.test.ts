@@ -17,6 +17,7 @@ import { createCompanionMcpServer } from "../../src/mcp/create-server.js";
 import { WorkspacePolicy } from "../../src/policy/workspace-policy.js";
 import { createHttpGateway } from "../../src/server/http-gateway.js";
 import { CompanionService } from "../../src/service/companion-service.js";
+import { removeAfterTests } from "../support/cleanup.js";
 
 // Claude Code names a plugin's MCP tools after the plugin and its server key
 // (`mcp__plugin_<plugin>_<server>__<tool>`), so the prefix is derived from the two manifests.
@@ -143,7 +144,7 @@ test("the package and Claude plugin use one canonical connector implementation",
 
 test("plugin connector rejects invalid timeout and SSE limit configuration at startup", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-connector-config-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const tokenFile = path.join(root, "token");
   writeFileSync(tokenFile, "not-a-real-token\n", { mode: 0o600 });
   for (const [key, value] of [
@@ -166,7 +167,7 @@ test("plugin connector rejects invalid timeout and SSE limit configuration at st
 
 test("every token-bearing plugin script rejects a non-local gateway URL", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-local-url-policy-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const configRoot = path.join(root, ".config", "codex-companion");
   mkdirSync(configRoot, { recursive: true });
   const tokenFile = path.join(configRoot, "token");
@@ -180,6 +181,7 @@ test("every token-bearing plugin script rejects a non-local gateway URL", (t) =>
   const env = {
     ...process.env,
     HOME: root,
+    USERPROFILE: root,
     CODEX_COMPANION_URL: invalidUrl,
     CODEX_COMPANION_TOKEN_FILE: tokenFile
   };
@@ -223,7 +225,7 @@ test("SessionStart fails open when the gateway URL is invalid", () => {
 
 test("plugin connector returns a correlated JSON-RPC error when the daemon is unreachable", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-connector-error-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const tokenFile = path.join(root, "token");
   writeFileSync(tokenFile, "not-a-real-token\n", { mode: 0o600 });
   const connector = path.join(process.cwd(), "claude-plugin", "scripts", "connector.mjs");
@@ -247,7 +249,7 @@ test("plugin connector returns a correlated JSON-RPC error when the daemon is un
 
 test("plugin connector lets status long-poll exceed the base connection timeout", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-connector-wait-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const tokenFile = path.join(root, "token");
   writeFileSync(tokenFile, "not-a-real-token\n", { mode: 0o600 });
   const server = createServer((request, response) => {
@@ -297,12 +299,12 @@ test("Stop gate is installed default-off and bypasses recursive hook invocations
   ) as { hooks: { Stop: unknown[] } };
   assert.equal(hooks.hooks.Stop.length, 1);
   const root = mkdtempSync(path.join(tmpdir(), "companion-hook-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const script = path.join(process.cwd(), "claude-plugin", "scripts", "stop-review-gate-hook.mjs");
   const off = spawnSync(process.execPath, [script], {
     input: JSON.stringify({ session_id: "session-off", cwd: process.cwd() }),
     encoding: "utf8",
-    env: { ...process.env, HOME: root, CODEX_COMPANION_URL: "http://127.0.0.1:1/mcp" }
+    env: { ...process.env, HOME: root, USERPROFILE: root, CODEX_COMPANION_URL: "http://127.0.0.1:1/mcp" }
   });
   assert.equal(off.status, 0);
   assert.equal(off.stdout, "");
@@ -314,7 +316,7 @@ test("Stop gate is installed default-off and bypasses recursive hook invocations
   const recursive = spawnSync(process.execPath, [script], {
     input: JSON.stringify({ session_id: "session-on", stop_hook_active: true, cwd: process.cwd() }),
     encoding: "utf8",
-    env: { ...process.env, HOME: root, CODEX_COMPANION_URL: "http://127.0.0.1:1/mcp" }
+    env: { ...process.env, HOME: root, USERPROFILE: root, CODEX_COMPANION_URL: "http://127.0.0.1:1/mcp" }
   });
   assert.equal(recursive.status, 0);
   assert.equal(recursive.stdout, "");
@@ -323,7 +325,7 @@ test("Stop gate is installed default-off and bypasses recursive hook invocations
 
 test("a SIGKILLed Stop hook cannot permanently suppress the next gate", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-hook-kill-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const configRoot = path.join(root, ".config", "codex-companion");
   mkdirSync(configRoot, { recursive: true });
   writeFileSync(path.join(configRoot, "config.json"), JSON.stringify({ stopGateEnabled: true }));
@@ -366,6 +368,7 @@ test("a SIGKILLed Stop hook cannot permanently suppress the next gate", async (t
   const env = {
     ...process.env,
     HOME: root,
+    USERPROFILE: root,
     CODEX_COMPANION_URL: `http://127.0.0.1:${address.port}/mcp`,
     CODEX_COMPANION_TOKEN_FILE: tokenFile
   };
@@ -389,7 +392,7 @@ test("a SIGKILLed Stop hook cannot permanently suppress the next gate", async (t
 });
 
 test("Stop gate hook waits for new job events instead of re-reading the ones it has seen", async (t) => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-hook-wait-")));
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "companion-hook-wait-")));
   const workspace = path.join(root, "workspace");
   const configRoot = path.join(root, "home", ".config", "codex-companion");
   mkdirSync(workspace);

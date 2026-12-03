@@ -236,7 +236,9 @@ export class AppServerBackend implements CodexBackend {
       cwd: this.#probeCwd,
       env: this.#env,
       encoding: "utf8",
-      shell: false,
+      // Windows finds the `codex.cmd` launcher npm installs only through a shell, which is
+      // also how the vendored client starts Codex there. The arguments are fixed.
+      shell: process.platform === "win32",
       windowsHide: true
     });
 

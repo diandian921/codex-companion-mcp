@@ -360,6 +360,13 @@ npm run verify:vendor -- <clean-upstream-checkout>
 
 项目不会自动升级 Codex CLI、MCP SDK 或 vendored 上游插件。
 
+同一状态目录只允许一个 daemon，由 `daemon.lock.sqlite3` 上的独占锁保证：持有进程无论怎样结束，
+操作系统都会释放它，崩溃后不需要手工清理。早先版本用的是记录 pid 的 `daemon.lock` 文件，新版本
+不再写它，只在启动时读它一次：若其中记录的旧版 daemon 仍在运行（`ps` 报告的启动时间与记录
+一致），新版拒绝启动并报出它的 pid，以免结束旧版正在运行的作业。跨这次变更升级时先停掉旧 daemon
+再启动新构建（`install` 和 `restart` 本来就是这个顺序）。旧版停止后遗留的 `daemon.lock` 会被忽略，
+也可以直接删除。Windows 上的 `ps` 不报告进程启动时间，不做这项检查（旧版本不支持 Windows）。
+
 ## 开发与验证
 
 ```bash
@@ -367,6 +374,10 @@ npm run typecheck
 npm test
 npm run build
 ```
+
+CI 在 Ubuntu、macOS 和 Windows 上各跑一遍上面三步。在 Windows 宿主上实际运行 Codex 还没有
+验证过：隔离 Codex 主目录要创建文件符号链接，普通 Windows 账号没有这个权限。依赖它的用例
+在没有该权限的账号下会跳过，在 CI 的 Windows 运行机上（有该权限）照常执行。
 
 真实 E2E：
 

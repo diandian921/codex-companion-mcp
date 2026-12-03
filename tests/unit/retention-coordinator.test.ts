@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -9,10 +9,11 @@ import { ArtifactStore } from "../../src/artifacts/artifact-store.js";
 import { JobStore } from "../../src/jobs/job-store.js";
 import { RetentionCoordinator } from "../../src/server/retention-coordinator.js";
 import { UploadStore } from "../../src/transfer/upload-store.js";
+import { removeAfterTests } from "../support/cleanup.js";
 
 test("retention coordinator removes expired sensitive state without a daemon restart", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-retention-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   let now = 1_000;
   const store = new JobStore(path.join(root, "jobs.sqlite3"), {
     resultTtlMs: 10,

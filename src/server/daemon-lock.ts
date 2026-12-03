@@ -1,85 +1,86 @@
-import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
-type LockRecord = { pid: number; processStarted: string; nonce: string };
+import Database from "better-sqlite3";
 
+/**
+ * The right to be the one daemon of a state root, held as an exclusive lock on a small SQLite
+ * file. The operating system drops the lock when the holding process ends, however it ends, so
+ * a crash leaves nothing to clean up and nothing depends on telling whether a recorded pid
+ * still belongs to the same process.
+ */
 export class DaemonLock {
-  readonly #file: string;
-  readonly #nonce: string;
+  readonly #db: Database.Database;
   #released = false;
 
-  private constructor(file: string, nonce: string) {
-    this.#file = file;
-    this.#nonce = nonce;
+  private constructor(db: Database.Database) {
+    this.#db = db;
   }
 
   static acquire(stateRoot: string): DaemonLock {
     mkdirSync(stateRoot, { recursive: true, mode: 0o700 });
-    const file = path.join(path.resolve(stateRoot), "daemon.lock");
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const nonce = randomUUID();
-      try {
-        const fd = openSync(file, "wx", 0o600);
-        try {
-          const record: LockRecord = {
-            pid: process.pid,
-            processStarted: processIdentity(process.pid),
-            nonce
-          };
-          writeFileSync(fd, `${JSON.stringify(record)}\n`, "utf8");
-        } finally {
-          closeSync(fd);
-        }
-        return new DaemonLock(file, nonce);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        const existing = readRecord(file);
-        if (existing && processIdentity(existing.pid) === existing.processStarted) {
-          throw new Error(`Codex Companion is already running for ${path.resolve(stateRoot)} (pid ${existing.pid}).`);
-        }
-        try {
-          unlinkSync(file);
-        } catch (unlinkError) {
-          if ((unlinkError as NodeJS.ErrnoException).code !== "ENOENT") throw unlinkError;
-        }
+    const root = path.resolve(stateRoot);
+    // No busy timeout: a lock that is held is the answer, not something to wait for.
+    const db = new Database(path.join(root, "daemon.lock.sqlite3"), { timeout: 0 });
+    try {
+      db.exec("BEGIN EXCLUSIVE");
+      // A file that cannot be opened for writing is opened read-only without complaint, and
+      // an exclusive transaction on it only takes a shared lock. Writing inside the
+      // transaction fails on such a file, so it can never pass for a held lock. Nothing is
+      // committed: the transaction ends when the connection closes.
+      db.pragma("user_version = 1");
+    } catch (error) {
+      db.close();
+      if ((error as { code?: string }).code === "SQLITE_BUSY") {
+        throw new Error(`Codex Companion is already running for ${root}.`);
       }
+      throw error;
     }
-    throw new Error("Could not acquire the Codex Companion daemon lock.");
+    try {
+      refuseWhileAnEarlierVersionRuns(root);
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+    return new DaemonLock(db);
   }
 
   release(): void {
     if (this.#released) return;
     this.#released = true;
-    if (readRecord(this.#file)?.nonce !== this.#nonce) return;
-    try {
-      unlinkSync(this.#file);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
+    // Closing the connection ends its transaction and with it the lock.
+    this.#db.close();
   }
 }
 
-function processIdentity(pid: number): string {
+/**
+ * Versions before the SQLite lock recorded their daemon in `daemon.lock` as a pid and the
+ * process start time that `ps` reported, and never see the lock above. A daemon of such a
+ * version may still be running on this state root; starting beside it would end the workers of
+ * its running jobs. Its record is trusted only while `ps` still reports the same start time
+ * for that pid, as the earlier version itself checked. Where `ps` gives nothing (Windows, which
+ * those versions did not support), no earlier daemon is assumed.
+ */
+function refuseWhileAnEarlierVersionRuns(root: string): void {
+  let record: { pid?: unknown; processStarted?: unknown };
   try {
-    return execFileSync("ps", ["-p", String(pid), "-o", "lstart="], {
-      encoding: "utf8",
-      timeout: 2_000
-    }).trim();
+    record = JSON.parse(readFileSync(path.join(root, "daemon.lock"), "utf8")) as typeof record;
+  } catch {
+    return;
+  }
+  const { pid, processStarted } = record;
+  if (typeof pid !== "number" || typeof processStarted !== "string" || processStarted === "") return;
+  if (processStartTime(pid) !== processStarted) return;
+  throw new Error(
+    `An earlier version of Codex Companion is still running for ${root} (pid ${pid}). Stop it before starting this version.`
+  );
+}
+
+function processStartTime(pid: number): string {
+  try {
+    return execFileSync("ps", ["-p", String(pid), "-o", "lstart="], { encoding: "utf8", timeout: 2_000 }).trim();
   } catch {
     return "";
-  }
-}
-
-function readRecord(file: string): LockRecord | undefined {
-  try {
-    const value = JSON.parse(readFileSync(file, "utf8")) as Partial<LockRecord>;
-    if (typeof value.pid !== "number" || typeof value.processStarted !== "string" || typeof value.nonce !== "string") {
-      return undefined;
-    }
-    return value as LockRecord;
-  } catch {
-    return undefined;
   }
 }

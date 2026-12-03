@@ -20,10 +20,11 @@ import {
   generateClientToken,
   revokeClientToken
 } from "../../src/server/token-cli.js";
+import { removeAfterTests } from "../support/cleanup.js";
 
 test("client tokens are hashed in SQLite, written 0600, rotatable, and revocable", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-token-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const tokenFile = path.join(root, "config", "token");
   generateClientToken({
     clientId: "cc",
@@ -34,7 +35,8 @@ test("client tokens are hashed in SQLite, written 0600, rotatable, and revocable
     maxActiveJobs: 2
   });
   const first = readFileSync(tokenFile, "utf8").trim();
-  assert.equal(statSync(tokenFile).mode & 0o777, 0o600);
+  // Windows has no permission bits: a file there takes the access list of its folder.
+  if (process.platform !== "win32") assert.equal(statSync(tokenFile).mode & 0o777, 0o600);
   const store = new JobStore(path.join(root, "jobs.sqlite3"));
   assert.equal(store.listClients()[0]?.tokenHash.includes(first), false);
   assert.deepEqual(store.listClients()[0]?.allowedRoots, ["/workspace/team"]);
@@ -58,7 +60,7 @@ test("client tokens are hashed in SQLite, written 0600, rotatable, and revocable
 
 test("a live provider revokes tokens on the next request without a fresh authenticator", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-token-live-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const tokenFile = path.join(root, "config", "token");
   generateClientToken({ clientId: "cc", stateRoot: root, tokenFile, capabilities: ["review"] });
   const token = readFileSync(tokenFile, "utf8").trim();
@@ -73,7 +75,7 @@ test("a live provider revokes tokens on the next request without a fresh authent
 
 test("a failed token-file swap preserves the previously valid client token", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-token-failed-swap-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const tokenFile = path.join(root, "config", "token");
   generateClientToken({ clientId: "cc", stateRoot: root, tokenFile });
   const previous = readFileSync(tokenFile, "utf8").trim();
@@ -94,7 +96,7 @@ test("a failed token-file swap preserves the previously valid client token", (t)
 
 test("install token reconciliation repairs a missing database record and is then idempotent", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-token-reconcile-missing-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const tokenFile = path.join(root, "config", "token");
   mkdirSync(path.dirname(tokenFile), { recursive: true });
   writeFileSync(tokenFile, "orphaned-token\n", { mode: 0o600 });
@@ -129,7 +131,7 @@ test("install token reconciliation repairs a missing database record and is then
 
 test("install token reconciliation promotes a crash-pending file without rotating it again", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-token-reconcile-pending-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   const tokenFile = path.join(root, "config", "token");
   mkdirSync(path.dirname(tokenFile), { recursive: true });
   const currentToken = "token-already-renamed-before-crash";
@@ -166,7 +168,7 @@ test("install token reconciliation promotes a crash-pending file without rotatin
 
 test("client token policy rejects relative roots before writing state", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-token-relative-root-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  removeAfterTests(root);
   assert.throws(
     () => generateClientToken({
       clientId: "cc",
