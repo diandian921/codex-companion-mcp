@@ -13,12 +13,14 @@ import {
 } from "../chunks/chunk-FKBSBFF5.js";
 
 // src/cli/main.ts
-import { chmodSync as chmodSync2, existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync2 } from "node:fs";
 import { spawnSync } from "node:child_process";
 import os2 from "node:os";
 import path3 from "node:path";
 
 // src/deploy/launch-agent.ts
+import { randomBytes } from "node:crypto";
+import { chmodSync, renameSync, rmSync, writeFileSync } from "node:fs";
 function renderLaunchAgent(options) {
   const resultTtlDays = options.resultTtlMs / (24 * 60 * 60 * 1e3);
   const server = `${options.projectRoot}/dist/server/main.js`;
@@ -62,6 +64,17 @@ function renderLaunchAgent(options) {
 function xml(value) {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;");
 }
+function writeLaunchAgent(file, content, mode) {
+  const temporary = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    writeFileSync(temporary, content, { mode, flag: "wx" });
+    chmodSync(temporary, mode);
+    renameSync(temporary, file);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
+}
 
 // src/server/doctor-report.ts
 import { existsSync } from "node:fs";
@@ -102,15 +115,15 @@ async function doctor(env = process.env, dependencies = {}) {
 }
 
 // src/server/client-tokens.ts
-import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes as randomBytes2 } from "node:crypto";
+import { chmodSync as chmodSync2, mkdirSync, readFileSync, realpathSync, renameSync as renameSync2, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
 function generateClientToken(options) {
   const resolved = resolveClientTokenOptions(options);
   const { clientId, stateRoot, tokenFile, capabilities, allowedRoots, maxActiveJobs, profile } = resolved;
   prepareTokenDirectories(resolved);
-  const token = randomBytes(32).toString("base64url");
+  const token = randomBytes2(32).toString("base64url");
   const stagedTokenFile = stageTokenWrite(tokenFile, `${token}
 `);
   let store;
@@ -146,7 +159,7 @@ function generateClientToken(options) {
     throw error;
   } finally {
     store?.close();
-    rmSync(stagedTokenFile, { force: true });
+    rmSync2(stagedTokenFile, { force: true });
   }
 }
 function ensureClientToken(options) {
@@ -234,13 +247,13 @@ function revokeClientToken(options) {
   }
 }
 function stageTokenWrite(file, content) {
-  const temporary = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-  writeFileSync(temporary, content, { mode: 384 });
-  chmodSync(temporary, 384);
+  const temporary = `${file}.${process.pid}.${randomBytes2(6).toString("hex")}.tmp`;
+  writeFileSync2(temporary, content, { mode: 384 });
+  chmodSync2(temporary, 384);
   return temporary;
 }
 function commitStagedToken(temporary, file) {
-  renameSync(temporary, file);
+  renameSync2(temporary, file);
 }
 function reconcilePendingRotation(store, record, tokenFile) {
   if (!record?.pendingTokenHash) return record;
@@ -373,8 +386,7 @@ function install() {
     proxyEnv
   });
   const plistMode = Object.keys(proxyEnv).length > 0 ? 384 : 420;
-  writeFileSync2(plistPath, plist, { mode: plistMode });
-  chmodSync2(plistPath, plistMode);
+  writeLaunchAgent(plistPath, plist, plistMode);
   spawnSync("launchctl", ["bootout", domain, plistPath], { stdio: "ignore" });
   run("launchctl", ["bootstrap", domain, plistPath]);
   console.log(`Installed ${LABEL}. Use the plugin at ${projectRoot}/claude-plugin.`);
