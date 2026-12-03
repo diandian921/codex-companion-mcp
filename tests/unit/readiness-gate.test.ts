@@ -3,6 +3,7 @@ import test from "node:test";
 
 import type { CodexBackend } from "../../src/backend/codex-backend.js";
 import { ReadinessGate } from "../../src/backend/readiness-gate.js";
+import { parseDaemonConfig } from "../../src/server/config.js";
 
 test("readiness gate rejects unauthenticated and unsupported Codex runtimes", async () => {
   const unsupported = new ReadinessGate(backend("0.999.0", true), "0.144.1");
@@ -75,18 +76,21 @@ test("a validated version list accepts any member and strict mode rejects the re
   assert.equal((await new ReadinessGate(backend("0.144.5", true), list).requireReady()).ready, true);
   assert.equal((await new ReadinessGate(backend("0.144.1", true), "0.144.1,0.144.5").requireReady()).ready, true);
   await assert.rejects(() => new ReadinessGate(backend("0.145.0", true), list).requireReady(), /unsupported/i);
+  const strict = new ReadinessGate(backend("0.145.0", true), list, { mode: "strict" });
+  await assert.rejects(() => strict.requireReady("review"), { code: "CODEX_INCOMPATIBLE" });
 });
 
-test("warn mode serves an unvalidated version and surfaces a compatibility warning", async () => {
-  const gate = new ReadinessGate(backend("0.145.0", true), "0.144.1", { mode: "warn" });
+test("default daemon mode serves all operations on an unvalidated version and still requires login", async () => {
+  const { supportedCodexVersion, versionMode } = parseDaemonConfig({});
+  const gate = new ReadinessGate(backend("0.172.0", true), supportedCodexVersion, { mode: versionMode });
   const state = await gate.requireReady();
   assert.equal(state.ready, true);
   assert.equal(state.compatible, false);
   assert.match(state.compatibilityWarning ?? "", /not in the validated set/i);
-  // warn mode still refuses an unauthenticated runtime.
+  assert.equal((await gate.requireReady("review")).ready, true);
   await assert.rejects(
-    () => new ReadinessGate(backend("0.145.0", false), "0.144.1", { mode: "warn" }).requireReady(),
-    /authenticated/i
+    () => new ReadinessGate(backend("0.172.0", false), supportedCodexVersion, { mode: versionMode }).requireReady(),
+    { code: "CODEX_UNAUTHENTICATED" }
   );
 });
 
@@ -98,3 +102,14 @@ function backend(version: string, authenticated: boolean): CodexBackend {
     async transfer() { throw new Error("unused"); }
   };
 }
+
+test("review-warn admits only native review on an unvalidated version", async () => {
+  const { supportedCodexVersion, versionMode } = parseDaemonConfig({
+    CODEX_COMPANION_CODEX_VERSION_MODE: "review-warn"
+  });
+  const gate = new ReadinessGate(backend("0.172.0", true), supportedCodexVersion, { mode: versionMode });
+  assert.match((await gate.requireReady("review")).compatibilityWarning ?? "", /Only native read-only review/);
+  await assert.rejects(() => gate.requireReady(), { code: "CODEX_INCOMPATIBLE" });
+  const supported = new ReadinessGate(backend("0.144.1", true), supportedCodexVersion, { mode: versionMode });
+  assert.equal((await supported.requireReady()).compatible, true);
+});

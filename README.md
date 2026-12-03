@@ -271,7 +271,7 @@ owner-bound artifact，并支持损坏后从 TTL 内的 SQLite 真相重建。`a
 | `CODEX_COMPANION_STATUS_MAX_WAIT_MS` | `120000` | 单次 status 最长等待 |
 | `CODEX_COMPANION_RETENTION_INTERVAL_MS` | `3600000` | 清理任务周期 |
 | `CODEX_COMPANION_SUPPORTED_CODEX_VERSION` | `0.144.1` | 逗号分隔的已验证版本集合 |
-| `CODEX_COMPANION_CODEX_VERSION_MODE` | `strict` | `strict` 或手工验证后的 `warn` |
+| `CODEX_COMPANION_CODEX_VERSION_MODE` | `warn` | `warn` 对未验证版本只提示；`strict` 阻止所有操作；`review-warn` 只允许原生只读评审 |
 
 安装时 shell 中已设置的代理变量（`HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`、`NO_PROXY`
 及其小写形式）也会固化到 LaunchAgent，并只把这几个变量传给 Codex Worker。代理地址可能
@@ -466,7 +466,8 @@ docker exec cc node -e 'fetch("http://host.docker.internal:47831/healthz").then(
 ### `Codex ... is not in the validated set`
 
 当前 Codex CLI 不在严格验证集合中。先运行完整自动化和真实 E2E，再把版本加入
-`CODEX_COMPANION_SUPPORTED_CODEX_VERSION`；只有明确接受兼容风险时才使用 `warn`。
+`CODEX_COMPANION_SUPPORTED_CODEX_VERSION`。默认 `warn` 不因版本阻止操作；需要限制时，
+显式选择 `strict` 或 `review-warn`。三种模式都要求 Codex 可用且已登录，不改变 client 权限。
 
 ### marketplace 路径不存在
 

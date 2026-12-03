@@ -49,7 +49,7 @@ import {
   union,
   unknown,
   url
-} from "../chunks/chunk-5GU6H5QH.js";
+} from "../chunks/chunk-LWO5J6EH.js";
 import {
   AppServerBackend,
   CompanionError,
@@ -18419,6 +18419,7 @@ function createCompanionMcpServer(options) {
         serverVersion: string(),
         codexVersion: string(),
         authenticated: boolean(),
+        compatibilityWarning: string().optional(),
         backend: literal("app-server"),
         allowedRoots: array(string()),
         profile: _enum(CLIENT_PROFILES),
@@ -18438,6 +18439,7 @@ function createCompanionMcpServer(options) {
         serverVersion: SERVER_VERSION,
         codexVersion: probe.codexVersion,
         authenticated: probe.authenticated,
+        ..."compatibilityWarning" in probe && probe.compatibilityWarning ? { compatibilityWarning: probe.compatibilityWarning } : {},
         backend: probe.backend,
         allowedRoots: [...options.publicRoots],
         profile: options.profile ?? "sandboxed",
@@ -18565,7 +18567,7 @@ function registerJobTools(server, service, clientId, capabilities, readiness, st
     },
     async (input, ctx) => started(ctx, async () => {
       requireCapability(capabilities, "review");
-      await readiness?.requireReady();
+      await readiness?.requireReady("review");
       return service.submitReview(clientId, {
         cwd: input.cwd,
         target: input.target,
@@ -19413,6 +19415,16 @@ var CompanionService = class {
       const currentCwd = policy.resolve(typeof inputCwd === "string" ? inputCwd : job.repoRoot);
       const currentRoot = resolveRepositoryRoot(currentCwd);
       if (currentRoot !== job.repoRoot) throw new Error("Workspace changed after the Job was queued.");
+      if (options.readinessFor) {
+        try {
+          const home = input?.codexHome === "host" ? "host" : "isolated";
+          await options.readinessFor(home).requireReady(job.tool === "review" ? "review" : "full", signal);
+          signal.throwIfAborted();
+        } catch (error2) {
+          if (job.tool === "transfer") await this.#cleanupTransfer(job).catch(() => void 0);
+          throw error2;
+        }
+      }
       return executor(job, signal, progress);
     };
     this.#scheduler = new JobScheduler(this.#store, guardedExecutor, {
@@ -20653,6 +20665,7 @@ function startDaemon(env = process.env, options = {}) {
     const service = new CompanionService({
       backend,
       store,
+      readinessFor: (home) => readinessFor(home === "host" ? "local" : "sandboxed"),
       policy: new WorkspacePolicy({ hostRoot, clientRoots: publicRoots }),
       uploadStore,
       artifactStore,

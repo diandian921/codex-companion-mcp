@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 
+import { ReadinessGate } from "../../src/backend/readiness-gate.js";
 import type { CodexBackend } from "../../src/backend/codex-backend.js";
 import { JobStore } from "../../src/jobs/job-store.js";
 import { createCompanionMcpServer } from "../../src/mcp/create-server.js";
@@ -1085,6 +1086,48 @@ test("status pages chatty job events instead of building an unbounded response",
   const secondPage = second.structuredContent as { events: Array<{ seq: number }>; nextSeq: number };
   assert.equal(secondPage.events.length, 200);
   assert.equal(secondPage.nextSeq, 400);
+});
+
+test("review-warn uses native review at MCP admission and rechecks the queued job's Codex home", async (t) => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "companion-review-warn-")));
+  removeAfterTests(root);
+  const backend: CodexBackend = {
+    async probe() { return { available: true, authenticated: true, codexVersion: "0.172.0", backend: "app-server" }; },
+    async review() { return { status: 0, threadId: "review-thread", reviewText: "native review ran", stderr: "" }; },
+    async task() { throw new Error("task must not execute"); },
+    async transfer() { throw new Error("transfer must not execute"); }
+  };
+  const gate = new ReadinessGate(backend, "0.144.1", { mode: "review-warn" });
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  const executionHomes: string[] = [];
+  const service = new CompanionService({
+    backend, store,
+    policy: new WorkspacePolicy({ hostRoot: root, clientRoots: ["/workspace"] }),
+    readinessFor: (home) => { executionHomes.push(home); return gate; }
+  });
+  const server = createCompanionMcpServer({
+    backend, service, readiness: gate, publicRoots: [root],
+    clientId: "local", profile: "local", capabilities: ["review", "write"]
+  });
+  const client = new Client({ name: "review-warn-test", version: "1.0.0" });
+  const [transport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(transport);
+  t.after(async () => { await client.close(); await server.close(); });
+  for (const [name, args] of [["task", { cwd: root, prompt: "do not run", readOnly: true }], ["adversarial_review", { cwd: root }]] as const) {
+    const blocked = await client.callTool({ name, arguments: args });
+    assert.equal(blocked.isError, true);
+    assert.equal((blocked.structuredContent as { error: { code: string } }).error.code, "CODEX_INCOMPATIBLE");
+  }
+  const setup = await client.callTool({ name: "setup", arguments: {} });
+  assert.match((setup.structuredContent as { compatibilityWarning: string }).compatibilityWarning, /Only native read-only review/);
+  assert.deepEqual(executionHomes, []);
+  const review = await client.callTool({ name: "review", arguments: { cwd: root, target: { type: "uncommittedChanges" } } });
+  assert.notEqual(review.isError, true);
+  const jobId = (review.structuredContent as { jobId: string }).jobId;
+  await eventually(async () => service.status("local", jobId).status === "completed");
+  assert.deepEqual(executionHomes, ["host"]);
 });
 
 async function eventually(predicate: () => Promise<boolean>): Promise<void> {

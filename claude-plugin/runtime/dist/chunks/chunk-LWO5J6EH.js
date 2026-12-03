@@ -611,6 +611,11 @@ function minimalWorkerEnv(env) {
 }
 
 // src/backend/readiness-gate.ts
+import { addAbortListener } from "node:events";
+var compatibilityModes = ["strict", "review-warn", "warn"];
+function allowsUnvalidatedVersion(mode, operation) {
+  return mode === "warn" || mode === "review-warn" && operation === "review";
+}
 var ReadinessGate = class {
   #backend;
   #supportedVersions;
@@ -638,18 +643,16 @@ var ReadinessGate = class {
     if (this.#pending) return this.#pending;
     const pending = this.#backend.probe().then((probe) => {
       const compatible = this.#supportedVersions.includes(probe.codexVersion);
-      const warn = !compatible && this.#mode === "warn";
+      const reviewAllowed = compatible || allowsUnvalidatedVersion(this.#mode, "review");
       const state = {
         ...probe,
         compatible,
         supportedVersion: this.#supportedVersions.join(", "),
         supportedVersions: [...this.#supportedVersions],
         mode: this.#mode,
-        // In warn mode an unvalidated version is still allowed to serve; readiness only
-        // requires the backend to be available and authenticated.
-        ready: probe.available && probe.authenticated && (compatible || this.#mode === "warn"),
-        ...warn ? {
-          compatibilityWarning: `Codex ${probe.codexVersion} is not in the validated set (${this.#supportedVersions.join(", ")}); serving anyway because compatibility mode is "warn".`
+        ready: probe.available && probe.authenticated && reviewAllowed,
+        ...!compatible && reviewAllowed ? {
+          compatibilityWarning: `Codex ${probe.codexVersion} is not in the validated set (${this.#supportedVersions.join(", ")}). ` + (this.#mode === "review-warn" ? "Only native read-only review can start Codex on this version." : 'The daemon is serving anyway because compatibility mode is "warn".')
         } : {}
       };
       this.#state = state;
@@ -671,10 +674,12 @@ var ReadinessGate = class {
   invalidate() {
     this.#updatedAt = Number.NEGATIVE_INFINITY;
   }
-  async requireReady() {
-    const state = await this.probe();
+  async requireReady(operation = "full", signal) {
+    signal?.throwIfAborted();
+    const pending = this.probe();
+    const state = signal ? await waitWithAbort(pending, signal) : await pending;
     if (!state.available) throw new CompanionError("CODEX_UNAVAILABLE", `Codex backend unavailable: ${state.detail ?? "probe failed"}`);
-    if (!state.compatible && this.#mode === "strict") {
+    if (!state.compatible && !allowsUnvalidatedVersion(this.#mode, operation)) {
       throw new CompanionError(
         "CODEX_INCOMPATIBLE",
         `Codex ${state.codexVersion} is unsupported; expected one of ${this.#supportedVersions.join(", ")}. Set CODEX_COMPANION_CODEX_VERSION_MODE=warn to serve anyway after validating manually.`
@@ -689,6 +694,17 @@ var ReadinessGate = class {
     return this.#now() - this.#updatedAt >= ttl;
   }
 };
+async function waitWithAbort(pending, signal) {
+  let listener;
+  const cancelled = new Promise((_, reject) => {
+    listener = addAbortListener(signal, () => reject(signal.reason));
+  });
+  try {
+    return await Promise.race([pending, cancelled]);
+  } finally {
+    listener?.[Symbol.dispose]();
+  }
+}
 function normalizeVersions(versions) {
   const list = (Array.isArray(versions) ? versions : versions.split(",")).map((value) => value.trim()).filter(Boolean);
   if (list.length === 0) throw new Error("At least one supported Codex version is required.");
@@ -6182,9 +6198,9 @@ function parseDaemonConfig(env = process.env) {
     throw new Error("CODEX_COMPANION_HOST must be 127.0.0.1.");
   }
   const resultTtlDays = numericEnv(env, "CODEX_COMPANION_RESULT_TTL_DAYS", 7, ttlDaysSchema);
-  const versionMode = env.CODEX_COMPANION_CODEX_VERSION_MODE ?? "strict";
-  if (versionMode !== "strict" && versionMode !== "warn") {
-    throw new Error('CODEX_COMPANION_CODEX_VERSION_MODE must be "strict" or "warn".');
+  const versionMode = _enum(compatibilityModes).safeParse(env.CODEX_COMPANION_CODEX_VERSION_MODE ?? "warn");
+  if (!versionMode.success) {
+    throw new Error(`CODEX_COMPANION_CODEX_VERSION_MODE must be one of: ${compatibilityModes.join(", ")}.`);
   }
   const supportedCodexVersions = (env.CODEX_COMPANION_SUPPORTED_CODEX_VERSION ?? "0.144.1").split(",").map((value) => value.trim()).filter(Boolean);
   if (supportedCodexVersions.length === 0) {
@@ -6210,7 +6226,7 @@ function parseDaemonConfig(env = process.env) {
     ...env.CODEX_COMPANION_IDLE_EXIT_MS === void 0 ? {} : { idleExitMs: numericEnv(env, "CODEX_COMPANION_IDLE_EXIT_MS", 0, idleExitSchema) },
     ...env.CODEX_COMPANION_LOCAL_TOKEN_FILE ? { localTokenFile: path3.resolve(env.CODEX_COMPANION_LOCAL_TOKEN_FILE) } : {},
     supportedCodexVersion: [...new Set(supportedCodexVersions)].join(","),
-    versionMode
+    versionMode: versionMode.data
   };
 }
 function numericEnv(env, key, fallback, schema) {
@@ -6443,6 +6459,7 @@ export {
   createWorkerExecutor,
   createWorkerProbe,
   PROXY_ENV_NAMES,
+  allowsUnvalidatedVersion,
   ReadinessGate,
   parseDaemonConfig,
   generateClientToken,

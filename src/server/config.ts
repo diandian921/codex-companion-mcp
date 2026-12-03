@@ -3,6 +3,8 @@ import path from "node:path";
 
 import * as z from "zod/v4";
 
+import { compatibilityModes, type CompatibilityMode } from "../backend/readiness-gate.js";
+
 export type DaemonConfig = {
   projectRoot: string;
   stateRoot: string;
@@ -22,7 +24,7 @@ export type DaemonConfig = {
   // it issues none.
   localTokenFile?: string;
   supportedCodexVersion: string;
-  versionMode: "strict" | "warn";
+  versionMode: CompatibilityMode;
 };
 
 const portSchema = z.number().finite().int().min(0).max(65_535);
@@ -50,9 +52,9 @@ export function parseDaemonConfig(env: NodeJS.ProcessEnv = process.env): DaemonC
     throw new Error("CODEX_COMPANION_HOST must be 127.0.0.1.");
   }
   const resultTtlDays = numericEnv(env, "CODEX_COMPANION_RESULT_TTL_DAYS", 7, ttlDaysSchema);
-  const versionMode = env.CODEX_COMPANION_CODEX_VERSION_MODE ?? "strict";
-  if (versionMode !== "strict" && versionMode !== "warn") {
-    throw new Error('CODEX_COMPANION_CODEX_VERSION_MODE must be "strict" or "warn".');
+  const versionMode = z.enum(compatibilityModes).safeParse(env.CODEX_COMPANION_CODEX_VERSION_MODE ?? "warn");
+  if (!versionMode.success) {
+    throw new Error(`CODEX_COMPANION_CODEX_VERSION_MODE must be one of: ${compatibilityModes.join(", ")}.`);
   }
   const supportedCodexVersions = (env.CODEX_COMPANION_SUPPORTED_CODEX_VERSION ?? "0.144.1")
     .split(",")
@@ -83,7 +85,7 @@ export function parseDaemonConfig(env: NodeJS.ProcessEnv = process.env): DaemonC
       : { idleExitMs: numericEnv(env, "CODEX_COMPANION_IDLE_EXIT_MS", 0, idleExitSchema) }),
     ...(env.CODEX_COMPANION_LOCAL_TOKEN_FILE ? { localTokenFile: path.resolve(env.CODEX_COMPANION_LOCAL_TOKEN_FILE) } : {}),
     supportedCodexVersion: [...new Set(supportedCodexVersions)].join(","),
-    versionMode
+    versionMode: versionMode.data
   };
 }
 

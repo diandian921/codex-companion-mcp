@@ -7,6 +7,7 @@ import { renderLaunchAgent, writeLaunchAgent } from "../deploy/launch-agent.js";
 import { doctor } from "../server/doctor-report.js";
 import { ensureClientToken, generateClientToken, revokeClientToken } from "../server/client-tokens.js";
 import { parseDaemonConfig } from "../server/config.js";
+import { allowsUnvalidatedVersion, type CompatibilityMode } from "../backend/readiness-gate.js";
 import { parseCapabilities, parseProfile } from "../auth/token-authenticator.js";
 import { PROXY_ENV_NAMES } from "../jobs/worker-supervisor.js";
 
@@ -109,7 +110,7 @@ function install(): void {
   console.log(`The cc client token is stored at ${ccToken}; copy it to /home/claude/.config/codex-companion/token with mode 0600.`);
 }
 
-function assertCompatibleCodex(supportedVersions: string, mode: "strict" | "warn"): void {
+function assertCompatibleCodex(supportedVersions: string, mode: CompatibilityMode): void {
   const supported = supportedVersions
     .split(",")
     .map((value) => value.trim())
@@ -122,8 +123,10 @@ function assertCompatibleCodex(supportedVersions: string, mode: "strict" | "warn
   const found = match?.[1] ?? "unknown";
   if (!supported.includes(found)) {
     const message = `Codex ${found} is not in the validated set (${supported.join(", ")}).`;
-    if (mode === "warn") console.warn(`Warning: ${message} Installing anyway because compatibility mode is "warn".`);
-    else throw new Error(`${message} Set CODEX_COMPANION_CODEX_VERSION_MODE=warn to install anyway after validating manually.`);
+    if (!allowsUnvalidatedVersion(mode, "review")) {
+      throw new Error(`${message} Select "review-warn" for native review only, or "warn" to allow all operations.`);
+    }
+    console.warn(`Warning: ${message} Installing with compatibility mode "${mode}".`);
   }
 }
 

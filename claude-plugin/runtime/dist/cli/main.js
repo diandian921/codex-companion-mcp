@@ -3,13 +3,14 @@ import {
   JobStore,
   PROXY_ENV_NAMES,
   ReadinessGate,
+  allowsUnvalidatedVersion,
   ensureClientToken,
   generateClientToken,
   parseCapabilities,
   parseDaemonConfig,
   parseProfile,
   revokeClientToken
-} from "../chunks/chunk-5GU6H5QH.js";
+} from "../chunks/chunk-LWO5J6EH.js";
 import {
   AppServerBackend
 } from "../chunks/chunk-FKBSBFF5.js";
@@ -237,8 +238,10 @@ ${result.stderr}`.match(/(?:codex-cli\s+)?(\d+\.\d+\.\d+)/);
   const found = match?.[1] ?? "unknown";
   if (!supported.includes(found)) {
     const message = `Codex ${found} is not in the validated set (${supported.join(", ")}).`;
-    if (mode === "warn") console.warn(`Warning: ${message} Installing anyway because compatibility mode is "warn".`);
-    else throw new Error(`${message} Set CODEX_COMPANION_CODEX_VERSION_MODE=warn to install anyway after validating manually.`);
+    if (!allowsUnvalidatedVersion(mode, "review")) {
+      throw new Error(`${message} Select "review-warn" for native review only, or "warn" to allow all operations.`);
+    }
+    console.warn(`Warning: ${message} Installing with compatibility mode "${mode}".`);
   }
 }
 function uninstall(purge) {

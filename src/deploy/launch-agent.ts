@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
+import type { CompatibilityMode } from "../backend/readiness-gate.js";
+
 export type LaunchAgentOptions = {
   label: string;
   nodeBin: string;
@@ -15,7 +17,7 @@ export type LaunchAgentOptions = {
   statusMaxWaitMs: number;
   retentionIntervalMs: number;
   supportedCodexVersion: string;
-  versionMode: "strict" | "warn";
+  versionMode: CompatibilityMode;
   path: string;
   // Proxy settings of the installing shell, by variable name. launchd starts the daemon with
   // none of that shell's environment, so they are persisted with the rest of its settings.

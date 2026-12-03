@@ -102,6 +102,7 @@ export function startDaemon(env: NodeJS.ProcessEnv = process.env, options: { onI
     const service = new CompanionService({
       backend,
       store,
+      readinessFor: (home) => readinessFor(home === "host" ? "local" : "sandboxed"),
       policy: new WorkspacePolicy({ hostRoot, clientRoots: publicRoots }),
       uploadStore,
       artifactStore,

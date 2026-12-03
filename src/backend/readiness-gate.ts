@@ -1,7 +1,14 @@
+import { addAbortListener } from "node:events";
+
 import type { BackendProbe, CodexBackend } from "./codex-backend.js";
 import { CompanionError } from "../errors.js";
 
-export type CompatibilityMode = "strict" | "warn";
+export const compatibilityModes = ["strict", "review-warn", "warn"] as const;
+export type CompatibilityMode = (typeof compatibilityModes)[number];
+
+export function allowsUnvalidatedVersion(mode: CompatibilityMode, operation: "review" | "full"): boolean {
+  return mode === "warn" || (mode === "review-warn" && operation === "review");
+}
 
 export type ReadinessState = BackendProbe & {
   ready: boolean;
@@ -53,21 +60,22 @@ export class ReadinessGate {
     if (this.#pending) return this.#pending;
     const pending = this.#backend.probe().then((probe) => {
       const compatible = this.#supportedVersions.includes(probe.codexVersion);
-      const warn = !compatible && this.#mode === "warn";
+      const reviewAllowed = compatible || allowsUnvalidatedVersion(this.#mode, "review");
       const state: ReadinessState = {
         ...probe,
         compatible,
         supportedVersion: this.#supportedVersions.join(", "),
         supportedVersions: [...this.#supportedVersions],
         mode: this.#mode,
-        // In warn mode an unvalidated version is still allowed to serve; readiness only
-        // requires the backend to be available and authenticated.
-        ready: probe.available && probe.authenticated && (compatible || this.#mode === "warn"),
-        ...(warn
+        ready: probe.available && probe.authenticated && reviewAllowed,
+        ...(!compatible && reviewAllowed
           ? {
               compatibilityWarning:
                 `Codex ${probe.codexVersion} is not in the validated set ` +
-                `(${this.#supportedVersions.join(", ")}); serving anyway because compatibility mode is "warn".`
+                `(${this.#supportedVersions.join(", ")}). ` +
+                (this.#mode === "review-warn"
+                  ? "Only native read-only review can start Codex on this version."
+                  : 'The daemon is serving anyway because compatibility mode is "warn".')
             }
           : {})
       };
@@ -93,10 +101,12 @@ export class ReadinessGate {
     this.#updatedAt = Number.NEGATIVE_INFINITY;
   }
 
-  async requireReady(): Promise<ReadinessState> {
-    const state = await this.probe();
+  async requireReady(operation: "review" | "full" = "full", signal?: AbortSignal): Promise<ReadinessState> {
+    signal?.throwIfAborted();
+    const pending = this.probe();
+    const state = signal ? await waitWithAbort(pending, signal) : await pending;
     if (!state.available) throw new CompanionError("CODEX_UNAVAILABLE", `Codex backend unavailable: ${state.detail ?? "probe failed"}`);
-    if (!state.compatible && this.#mode === "strict") {
+    if (!state.compatible && !allowsUnvalidatedVersion(this.#mode, operation)) {
       throw new CompanionError(
         "CODEX_INCOMPATIBLE",
         `Codex ${state.codexVersion} is unsupported; expected one of ${this.#supportedVersions.join(", ")}. ` +
@@ -111,6 +121,18 @@ export class ReadinessGate {
     if (!this.#state) return true;
     const ttl = this.#state.ready ? this.#readyTtlMs : this.#failureTtlMs;
     return this.#now() - this.#updatedAt >= ttl;
+  }
+}
+
+async function waitWithAbort<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+  let listener: ReturnType<typeof addAbortListener> | undefined;
+  const cancelled = new Promise<never>((_, reject) => {
+    listener = addAbortListener(signal, () => reject(signal.reason));
+  });
+  try {
+    return await Promise.race([pending, cancelled]);
+  } finally {
+    listener?.[Symbol.dispose]();
   }
 }
 

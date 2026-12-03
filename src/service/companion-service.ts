@@ -5,6 +5,7 @@ import type {
   BackendReviewRequest,
   BackendTaskRequest
 } from "../backend/codex-backend.js";
+import type { ReadinessGate } from "../backend/readiness-gate.js";
 import { JobScheduler } from "../jobs/job-scheduler.js";
 import type { JobExecutor } from "../jobs/job-scheduler.js";
 import { JobStore, type JobEvent, type JobRecord, type JobStatus, type JobTool } from "../jobs/job-store.js";
@@ -52,6 +53,7 @@ export class CompanionService {
     store: JobStore;
     policy: WorkspacePolicy;
     executor?: JobExecutor;
+    readinessFor?: (home: CodexHome) => ReadinessGate;
     uploadStore?: UploadStore;
     transcriptRoot?: string;
     artifactStore?: ArtifactStore;
@@ -114,6 +116,16 @@ export class CompanionService {
       const currentCwd = policy.resolve(typeof inputCwd === "string" ? inputCwd : job.repoRoot);
       const currentRoot = resolveRepositoryRoot(currentCwd);
       if (currentRoot !== job.repoRoot) throw new Error("Workspace changed after the Job was queued.");
+      if (options.readinessFor) {
+        try {
+          const home = input?.codexHome === "host" ? "host" : "isolated";
+          await options.readinessFor(home).requireReady(job.tool === "review" ? "review" : "full", signal);
+          signal.throwIfAborted();
+        } catch (error) {
+          if (job.tool === "transfer") await this.#cleanupTransfer(job).catch(() => undefined);
+          throw error;
+        }
+      }
       return executor(job, signal, progress);
     };
     this.#scheduler = new JobScheduler(this.#store, guardedExecutor, {

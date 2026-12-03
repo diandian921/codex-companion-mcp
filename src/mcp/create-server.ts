@@ -149,6 +149,7 @@ export function createCompanionMcpServer(options: CompanionMcpServerOptions): Mc
         serverVersion: z.string(),
         codexVersion: z.string(),
         authenticated: z.boolean(),
+        compatibilityWarning: z.string().optional(),
         backend: z.literal("app-server"),
         allowedRoots: z.array(z.string()),
         profile: z.enum(CLIENT_PROFILES),
@@ -168,6 +169,9 @@ export function createCompanionMcpServer(options: CompanionMcpServerOptions): Mc
         serverVersion: SERVER_VERSION,
         codexVersion: probe.codexVersion,
         authenticated: probe.authenticated,
+        ...("compatibilityWarning" in probe && probe.compatibilityWarning
+          ? { compatibilityWarning: probe.compatibilityWarning }
+          : {}),
         backend: probe.backend,
         allowedRoots: [...options.publicRoots],
         profile: options.profile ?? "sandboxed",
@@ -321,7 +325,7 @@ function registerJobTools(
     },
     async (input, ctx) => started(ctx, async () => {
       requireCapability(capabilities, "review");
-      await readiness?.requireReady();
+      await readiness?.requireReady("review");
       return service.submitReview(clientId, {
         cwd: input.cwd,
         target: input.target,
