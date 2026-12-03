@@ -266,7 +266,7 @@ test("the daemon offers the skills it ships to a client whose token was created 
     running = startDaemon({
       HOME: root,
       USERPROFILE: root,
-      PATH: process.env.PATH,
+      PATH: path.join(root, "no-binaries"),
       CODEX_COMPANION_PROJECT_ROOT: projectRoot,
       CODEX_COMPANION_STATE_ROOT: stateRoot,
       CODEX_COMPANION_WORKSPACE: root,

@@ -15,6 +15,12 @@ export type DaemonConfig = {
   cancelGraceMs: number;
   statusMaxWaitMs: number;
   retentionIntervalMs: number;
+  // How long the daemon stays without requests or jobs before it exits; absent: it never does.
+  // Only a daemon started on demand sets it: one a service manager keeps alive must not exit.
+  idleExitMs?: number;
+  // Where the daemon keeps the token of the host user's own client, issued on start; absent:
+  // it issues none.
+  localTokenFile?: string;
   supportedCodexVersion: string;
   versionMode: "strict" | "warn";
 };
@@ -24,6 +30,7 @@ const ttlDaysSchema = z.number().finite().gt(0).max(3_650);
 const cancelGraceSchema = z.number().finite().int().min(0).max(60_000);
 const statusWaitSchema = z.number().finite().int().min(1).max(600_000);
 const retentionIntervalSchema = z.number().finite().int().min(1_000).max(7 * 24 * 60 * 60 * 1_000);
+const idleExitSchema = z.number().finite().int().min(100).max(24 * 60 * 60 * 1_000);
 
 export function parseDaemonConfig(env: NodeJS.ProcessEnv = process.env): DaemonConfig {
   const home = path.resolve(env.HOME ?? os.homedir());
@@ -71,6 +78,10 @@ export function parseDaemonConfig(env: NodeJS.ProcessEnv = process.env): DaemonC
       60 * 60 * 1_000,
       retentionIntervalSchema
     ),
+    ...(env.CODEX_COMPANION_IDLE_EXIT_MS === undefined
+      ? {}
+      : { idleExitMs: numericEnv(env, "CODEX_COMPANION_IDLE_EXIT_MS", 0, idleExitSchema) }),
+    ...(env.CODEX_COMPANION_LOCAL_TOKEN_FILE ? { localTokenFile: path.resolve(env.CODEX_COMPANION_LOCAL_TOKEN_FILE) } : {}),
     supportedCodexVersion: [...new Set(supportedCodexVersions)].join(","),
     versionMode
   };
