@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { fork } from "node:child_process";
-import { chmodSync, mkdtempSync } from "node:fs";
+import { execFileSync, fork, spawn } from "node:child_process";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -54,4 +54,49 @@ test("a daemon in another process holds the lock until it dies, however it dies"
   holder.kill("SIGKILL");
   await exited;
   DaemonLock.acquire(root).release();
+});
+
+// Versions before the SQLite lock wrote `daemon.lock`: the daemon's pid and the start time `ps`
+// reported for it. Such a daemon does not see the new lock.
+function earlierVersionRecord(root: string, pid: number, processStarted: string): void {
+  writeFileSync(path.join(root, "daemon.lock"), `${JSON.stringify({ pid, processStarted, nonce: "earlier" })}\n`);
+}
+
+function startTime(pid: number): string {
+  return execFileSync("ps", ["-p", String(pid), "-o", "lstart="], { encoding: "utf8" }).trim();
+}
+
+test("a daemon of an earlier version still running on the state root stops a new one from starting", { skip: process.platform === "win32" && "earlier versions ran only where ps reports start times" }, async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-daemon-lock-earlier-"));
+  removeAfterTests(root);
+  const earlier = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  const exited = new Promise<void>((resolve) => earlier.once("exit", () => resolve()));
+  t.after(async () => {
+    if (earlier.exitCode === null) earlier.kill("SIGKILL");
+    await exited;
+  });
+  earlierVersionRecord(root, earlier.pid!, startTime(earlier.pid!));
+
+  assert.throws(() => DaemonLock.acquire(root), /earlier version of Codex Companion is still running .*pid \d+/);
+
+  // Once it has stopped, its record is only a leftover; the refusal held no lock of its own.
+  earlier.kill("SIGKILL");
+  await exited;
+  DaemonLock.acquire(root).release();
+});
+
+test("an earlier version's record that no longer describes a running daemon is ignored", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-daemon-lock-leftover-"));
+  removeAfterTests(root);
+  const leftovers: Array<[string, () => void]> = [
+    // The pid now belongs to another process: this one, started at another time.
+    ["a reused pid", () => earlierVersionRecord(root, process.pid, "Thu Jan  1 00:00:00 1970")],
+    // Recorded where `ps` gave nothing.
+    ["no start time", () => earlierVersionRecord(root, process.pid, "")],
+    ["an unreadable record", () => writeFileSync(path.join(root, "daemon.lock"), "{not json")]
+  ];
+  for (const [why, write] of leftovers) {
+    write();
+    assert.doesNotThrow(() => DaemonLock.acquire(root).release(), why);
+  }
 });

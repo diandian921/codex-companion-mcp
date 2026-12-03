@@ -1,4 +1,5 @@
-import { mkdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 import Database from "better-sqlite3";
@@ -36,6 +37,12 @@ export class DaemonLock {
       }
       throw error;
     }
+    try {
+      refuseWhileAnEarlierVersionRuns(root);
+    } catch (error) {
+      db.close();
+      throw error;
+    }
     return new DaemonLock(db);
   }
 
@@ -44,5 +51,36 @@ export class DaemonLock {
     this.#released = true;
     // Closing the connection ends its transaction and with it the lock.
     this.#db.close();
+  }
+}
+
+/**
+ * Versions before the SQLite lock recorded their daemon in `daemon.lock` as a pid and the
+ * process start time that `ps` reported, and never see the lock above. A daemon of such a
+ * version may still be running on this state root; starting beside it would end the workers of
+ * its running jobs. Its record is trusted only while `ps` still reports the same start time
+ * for that pid, as the earlier version itself checked. Where `ps` gives nothing (Windows, which
+ * those versions did not support), no earlier daemon is assumed.
+ */
+function refuseWhileAnEarlierVersionRuns(root: string): void {
+  let record: { pid?: unknown; processStarted?: unknown };
+  try {
+    record = JSON.parse(readFileSync(path.join(root, "daemon.lock"), "utf8")) as typeof record;
+  } catch {
+    return;
+  }
+  const { pid, processStarted } = record;
+  if (typeof pid !== "number" || typeof processStarted !== "string" || processStarted === "") return;
+  if (processStartTime(pid) !== processStarted) return;
+  throw new Error(
+    `An earlier version of Codex Companion is still running for ${root} (pid ${pid}). Stop it before starting this version.`
+  );
+}
+
+function processStartTime(pid: number): string {
+  try {
+    return execFileSync("ps", ["-p", String(pid), "-o", "lstart="], { encoding: "utf8", timeout: 2_000 }).trim();
+  } catch {
+    return "";
   }
 }

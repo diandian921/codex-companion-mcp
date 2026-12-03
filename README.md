@@ -362,10 +362,10 @@ npm run verify:vendor -- <clean-upstream-checkout>
 
 同一状态目录只允许一个 daemon，由 `daemon.lock.sqlite3` 上的独占锁保证：持有进程无论怎样结束，
 操作系统都会释放它，崩溃后不需要手工清理。早先版本用的是记录 pid 的 `daemon.lock` 文件，新版本
-不再写它也不再读它，两种锁互不可见。跨这次变更升级时，必须先停掉旧 daemon 再启动新构建
-（`install` 和 `restart` 本来就是这个顺序）：新旧构建若同时跑在一个状态目录上，后启动的一方
-会在发现端口被占用之前，先结束对方正在运行的 worker 并把这些作业标记为 `interrupted`。遗留的
-`daemon.lock` 可以直接删除。
+不再写它，只在启动时读它一次：若其中记录的旧版 daemon 仍在运行（`ps` 报告的启动时间与记录
+一致），新版拒绝启动并报出它的 pid，以免结束旧版正在运行的作业。跨这次变更升级时先停掉旧 daemon
+再启动新构建（`install` 和 `restart` 本来就是这个顺序）。旧版停止后遗留的 `daemon.lock` 会被忽略，
+也可以直接删除。Windows 上的 `ps` 不报告进程启动时间，不做这项检查（旧版本不支持 Windows）。
 
 ## 开发与验证
 
