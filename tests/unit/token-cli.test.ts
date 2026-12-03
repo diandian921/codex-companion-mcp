@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -13,7 +14,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { TokenAuthenticator } from "../../src/auth/token-authenticator.js";
-import { hashToken } from "../../src/auth/token-authenticator.js";
+import { hashToken, parseProfile } from "../../src/auth/token-authenticator.js";
 import { JobStore } from "../../src/jobs/job-store.js";
 import {
   ensureClientToken,
@@ -179,4 +180,74 @@ test("client token policy rejects relative roots before writing state", (t) => {
     /absolute paths/
   );
   assert.equal(readdirSync(root).length, 0);
+});
+
+test("a local client's token carries its profile, is not tied to roots, and stays out of the shared workspace", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-token-local-"));
+  removeAfterTests(root);
+  const stateRoot = path.join(root, "state");
+  const workspace = path.join(root, "workspace");
+  mkdirSync(workspace);
+
+  // Inside the workspace a sandboxed client could read it, and with it reach every directory.
+  assert.throws(
+    () => generateClientToken({
+      clientId: "mine", stateRoot, tokenFile: path.join(workspace, "sub", "token"), profile: "local", workspaceRoot: workspace
+    }),
+    /outside the shared workspace/
+  );
+  assert.equal(existsSync(stateRoot), false);
+
+  generateClientToken({ clientId: "mine", stateRoot, tokenFile: path.join(root, "token"), profile: "local", workspaceRoot: workspace });
+  // A sandboxed client's token may be anywhere; it opens nothing beyond its roots.
+  generateClientToken({ clientId: "cc", stateRoot, tokenFile: path.join(workspace, "cc-token"), workspaceRoot: workspace });
+  const store = new JobStore(path.join(stateRoot, "jobs.sqlite3"));
+  t.after(() => store.close());
+  const records = Object.fromEntries(store.listClients().map((record) => [record.clientId, record]));
+  assert.deepEqual(
+    { profile: records.mine?.profile, allowedRoots: records.mine?.allowedRoots },
+    { profile: "local", allowedRoots: [] }
+  );
+  assert.deepEqual(
+    { profile: records.cc?.profile, allowedRoots: records.cc?.allowedRoots },
+    { profile: "sandboxed", allowedRoots: ["/workspace"] }
+  );
+
+  // Profiles as an operator names them on a command line.
+  assert.equal(parseProfile("local"), "local");
+  assert.throws(() => parseProfile("trusted"), /Invalid profile/);
+
+  // A client keeps its profile. During a rotation the old token is still accepted, so a new
+  // profile would already apply to it; and a rotation that forgot the profile would quietly
+  // change it. Both an install-style reconciliation and a rotation are refused, and neither
+  // changes what is stored. Only the profile differs from what is recorded.
+  const ccToken = path.join(workspace, "cc-token");
+  const before = readFileSync(ccToken, "utf8");
+  assert.throws(
+    () => ensureClientToken({ clientId: "cc", stateRoot, tokenFile: path.join(root, "cc-local"), allowedRoots: ["/workspace"], profile: "local" }),
+    /cannot change/
+  );
+  assert.throws(() => generateClientToken({ clientId: "mine", stateRoot, tokenFile: path.join(root, "token") }), /cannot change/);
+  assert.equal(readFileSync(ccToken, "utf8"), before);
+  const after = Object.fromEntries(store.listClients().map((record) => [record.clientId, record.profile]));
+  assert.deepEqual(after, { cc: "sandboxed", mine: "local" });
+
+  // Revoked, the client id still owns its jobs, results and artifacts; given out again with
+  // another profile it would hand that history to a client of the other profile. Only the same
+  // profile may take it up again.
+  revokeClientToken({ clientId: "cc", stateRoot });
+  assert.throws(
+    () => generateClientToken({ clientId: "cc", stateRoot, tokenFile: path.join(root, "cc-local"), profile: "local", workspaceRoot: workspace }),
+    /cannot change/
+  );
+  assert.throws(
+    () => ensureClientToken({ clientId: "cc", stateRoot, tokenFile: path.join(root, "cc-local"), allowedRoots: [], profile: "local" }),
+    /cannot change/
+  );
+  assert.equal(store.listClients().find((record) => record.clientId === "cc")?.profile, "sandboxed");
+  generateClientToken({ clientId: "cc", stateRoot, tokenFile: ccToken, allowedRoots: ["/workspace"] });
+  assert.deepEqual(
+    store.listClients().filter((record) => record.clientId === "cc").map((record) => [record.profile, record.enabled]),
+    [["sandboxed", true]]
+  );
 });

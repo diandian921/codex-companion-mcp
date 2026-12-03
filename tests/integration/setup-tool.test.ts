@@ -60,6 +60,7 @@ test("an MCP client can inspect host Codex readiness through setup", async (t) =
     authenticated: true,
     backend: "app-server",
     allowedRoots: ["/workspace"],
+    profile: "sandboxed",
     capabilities: [
       "review", "adversarial_review", "stop_gate_acquire", "task", "resume", "export_result", "status", "result", "artifact", "cancel", "recent_jobs", "transfer"
     ]

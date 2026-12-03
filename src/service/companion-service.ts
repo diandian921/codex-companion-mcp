@@ -1,12 +1,14 @@
+import type { ClientProfile } from "../auth/token-authenticator.js";
 import type {
   CodexBackend,
+  CodexHome,
   BackendReviewRequest,
   BackendTaskRequest
 } from "../backend/codex-backend.js";
 import { JobScheduler } from "../jobs/job-scheduler.js";
 import type { JobExecutor } from "../jobs/job-scheduler.js";
 import { JobStore, type JobEvent, type JobRecord, type JobStatus, type JobTool } from "../jobs/job-store.js";
-import { WorkspacePolicy } from "../policy/workspace-policy.js";
+import { HostPathPolicy, isWithin, WorkspacePolicy, type PathPolicy } from "../policy/workspace-policy.js";
 import type { UploadStore } from "../transfer/upload-store.js";
 import { resolveHostTranscript } from "../transfer/transcript-policy.js";
 import os from "node:os";
@@ -38,7 +40,10 @@ export class CompanionService {
   readonly #uploadStore: UploadStore | undefined;
   readonly #transcriptRoot: string;
   readonly #artifactStore: ArtifactStore | undefined;
-  readonly #clientRoots = new Map<string, string[]>();
+  readonly #hostPolicy = new HostPathPolicy();
+  // What each configured client may reach: the policy that places its paths, the host
+  // directories it is limited to (none: no limit beyond the policy), and its jobs' Codex home.
+  readonly #clients = new Map<string, { policy: PathPolicy; roots: string[] | undefined; codexHome: CodexHome }>();
   readonly #backgroundTasks = new Set<Promise<void>>();
   #started = false;
 
@@ -101,8 +106,12 @@ export class CompanionService {
     };
     const executor = options.executor ?? inlineExecutor;
     const guardedExecutor: JobExecutor = async (job, signal, progress) => {
-      const inputCwd = (job.input as { cwd?: unknown } | undefined)?.cwd;
-      const currentCwd = this.#policy.resolve(typeof inputCwd === "string" ? inputCwd : job.repoRoot);
+      const input = job.input as { cwd?: unknown; codexHome?: unknown } | undefined;
+      const inputCwd = input?.cwd;
+      // The job says which kind of client queued it, so that it is checked the same way after
+      // a restart, before its client has made another request.
+      const policy = input?.codexHome === "host" ? this.#hostPolicy : this.#policy;
+      const currentCwd = policy.resolve(typeof inputCwd === "string" ? inputCwd : job.repoRoot);
       const currentRoot = resolveRepositoryRoot(currentCwd);
       if (currentRoot !== job.repoRoot) throw new Error("Workspace changed after the Job was queued.");
       return executor(job, signal, progress);
@@ -118,9 +127,31 @@ export class CompanionService {
     for (const job of this.#store.listQueued()) this.#scheduler.enqueue(job.jobId);
   }
 
-  configureClient(clientId: string, allowedRoots: string[], maxActiveJobs: number): void {
-    if (allowedRoots.length === 0) throw new Error("Client must have at least one allowed root.");
-    this.#clientRoots.set(clientId, allowedRoots.map((root) => this.#policy.resolve(root)));
+  /**
+   * Say what `clientId` may reach. A sandboxed client needs at least one root; a local client
+   * with none may use any host directory.
+   */
+  configureClient(
+    clientId: string,
+    allowedRoots: string[],
+    maxActiveJobs: number,
+    profile: ClientProfile = "sandboxed"
+  ): void {
+    if (profile === "local") {
+      const roots = allowedRoots.map((root) => this.#hostPolicy.resolve(root));
+      this.#clients.set(clientId, {
+        policy: this.#hostPolicy,
+        roots: roots.length > 0 ? roots : undefined,
+        codexHome: "host"
+      });
+    } else {
+      if (allowedRoots.length === 0) throw new Error("Client must have at least one allowed root.");
+      this.#clients.set(clientId, {
+        policy: this.#policy,
+        roots: allowedRoots.map((root) => this.#policy.resolve(root)),
+        codexHome: "isolated"
+      });
+    }
     this.#scheduler.setClientLimit(clientId, maxActiveJobs);
   }
 
@@ -149,7 +180,8 @@ export class CompanionService {
         cwd,
         sourcePath,
         cleanupSource: true,
-        cleanupRoot: upload.cleanupRoot
+        cleanupRoot: upload.cleanupRoot,
+        ...this.#homeOf(ownerClientId)
       }
     });
     this.#scheduler.enqueue(job.jobId);
@@ -185,7 +217,7 @@ export class CompanionService {
       sessionKey: input.sessionKey,
       fingerprint: stopGateFingerprint(repoRoot, input.fingerprint),
       repoRoot,
-      input: { cwd, prompt: input.prompt, readOnly: true }
+      input: { cwd, prompt: input.prompt, readOnly: true, ...this.#homeOf(ownerClientId) }
     });
     if (claimed.supersededJobId) this.#scheduler.cancel(claimed.supersededJobId);
     if (!claimed.reused) this.#scheduler.enqueue(claimed.job.jobId);
@@ -226,7 +258,12 @@ export class CompanionService {
         "The source Job metadata has expired; start a new task instead of resuming it."
       );
     }
-    const sourceInput = (source.input ?? {}) as { readOnly?: boolean; cwd?: string };
+    const sourceInput = (source.input ?? {}) as { readOnly?: boolean; cwd?: string; codexHome?: CodexHome };
+    // A thread lives in the Codex home it was started in. Continuing it from the other home
+    // would either not find it or run it with a configuration its owner was never given.
+    if ((sourceInput.codexHome ?? "isolated") !== (this.#clients.get(ownerClientId)?.codexHome ?? "isolated")) {
+      throw new CompanionError("FORBIDDEN", "This thread belongs to a client of another profile and cannot be resumed here.");
+    }
     const sourceReadOnly =
       source.tool === "review" ||
       source.tool === "adversarial_review" ||
@@ -260,7 +297,12 @@ export class CompanionService {
       tool: "review",
       repoRoot,
       ...(input.shared === undefined ? {} : { shared: input.shared }),
-      input: { cwd, target: input.target, ...(input.model ? { model: input.model } : {}) }
+      input: {
+        cwd,
+        target: input.target,
+        ...(input.model ? { model: input.model } : {}),
+        ...this.#homeOf(ownerClientId)
+      }
     });
     this.#scheduler.enqueue(job.jobId);
     return job;
@@ -463,12 +505,19 @@ export class CompanionService {
     return this.#locateClientPath(clientId, requested).hostPath;
   }
 
+  // The part of a job's input that says which Codex home it runs with. The isolated home is
+  // what a job without this part gets, so only the other one is written down.
+  #homeOf(clientId: string): { codexHome?: "host" } {
+    return this.#clients.get(clientId)?.codexHome === "host" ? { codexHome: "host" } : {};
+  }
+
   #locateClientPath(clientId: string, requested: string): { hostPath: string; clientPath: string } {
-    const roots = this.#clientRoots.get(clientId);
-    const located = this.#policy.locate(requested);
+    const client = this.#clients.get(clientId);
+    const roots = client?.roots;
+    const located = (client?.policy ?? this.#policy).locate(requested);
     const candidate = located.hostPath;
     if (roots) {
-      if (!roots.some((root) => candidate === root || candidate.startsWith(`${root}${path.sep}`))) {
+      if (!roots.some((root) => isWithin(root, candidate))) {
         throw new CompanionError("PATH_OUTSIDE_ROOT", "Requested path is outside this client's allowed roots.");
       }
     }
@@ -509,7 +558,8 @@ export class CompanionService {
         ...(input.readOnly === undefined ? {} : { readOnly: input.readOnly }),
         ...(input.resumeThreadId ? { resumeThreadId: input.resumeThreadId } : {}),
         ...(input.model ? { model: input.model } : {}),
-        ...(input.effort ? { effort: input.effort } : {})
+        ...(input.effort ? { effort: input.effort } : {}),
+        ...this.#homeOf(ownerClientId)
       }
     });
     this.#scheduler.enqueue(job.jobId);

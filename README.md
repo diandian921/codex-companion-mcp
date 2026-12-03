@@ -305,6 +305,33 @@ node dist/cli/main.js token revoke <client-id>
 rotate/revoke 会在下一次请求生效，无需重启 daemon。token 文件使用 active/pending
 两阶段提交和原子替换；再次 `install` 会幂等修复缺失、错配或中断状态。
 
+### Client 档位
+
+每个 client token 带一个档位，决定它能碰到什么：
+
+| | `sandboxed`（默认） | `local` |
+|---|---|---|
+| 适用 | 容器里的 Claude Code 等不完全可信的 client | 宿主用户自己在本机直接运行的 client |
+| 路径 | 只能用 `--roots` 给出的 workspace 路径（如 `/workspace`），映射到宿主 workspace | 直接写宿主路径；不带 `--roots` 时可用任意目录，带了就只能在这些目录内 |
+| Codex 主目录 | daemon 自己的隔离目录，只共享宿主的登录凭据，不加载宿主的 MCP 与插件 | 宿主用户自己的 `~/.codex`，含其配置、MCP 与插件；作业只带少量环境变量运行，依赖 shell 环境变量的 MCP 可能起不来 |
+
+```bash
+# 本机直连：token 必须放在共享 workspace 之外
+node dist/cli/main.js token create my-laptop ~/.config/codex-companion/local-token --profile=local --capabilities=review,write,transfer
+```
+
+- `local` token 能打开宿主上的任意目录。若写在共享 workspace 内，容器里的 client 就能直接读到
+  它，所以命令行拒绝把它写进 `CODEX_COMPANION_WORKSPACE`。这挡不住容器 client 借自己的 Codex
+  作业去读它，见“安全边界”。
+- 一个线程只能在它开始时所用的 Codex 主目录里续接：`local` client 不能 `resume` 容器 client
+  的线程，反之亦然，即便线程已共享。
+- 已有的 token 都是 `sandboxed`；`install` 签发的 `host-claude` 与 `cc` 也仍是 `sandboxed`。
+  要让本机的 client 改用 `local`，另签一个 `local` token（如上例）。
+- 档位在 client 创建时定下，之后不能改：`rotate` 必须带同样的 `--profile`，否则被拒绝。要换
+  档位，先 `revoke`，再用新的 client id 另签。撤销后的 client id 也只能以原档位重建：它名下的
+  作业、结果与 artifact 仍归这个 id 所有，换档位重建会把这些历史交给另一档位的 client。
+- `setup` 工具会报告当前 client 的档位与可用根。
+
 `host_transfer_path` 只能授予宿主可信 client。容器 client 必须先上传 owner-bound
 transcript，不能让 daemon 代读宿主 `~/.claude/projects`。
 
@@ -457,13 +484,17 @@ docker exec cc /home/claude/.npm-global/bin/claude plugin uninstall codex-mcp@co
 - daemon 仅监听 loopback，并校验 Host allowlist；带 `Origin` 头的请求只接受这些主机名上的
   http(s) 网页来源。
 - 所有 MCP 和上传请求都要求独立 client token。
-- client 只能访问配置的 workspace 根和别名；拒绝 traversal、兄弟前缀和 symlink
-  逃逸。
+- `sandboxed` client 只能访问配置的 workspace 根和别名；拒绝 traversal、兄弟前缀和 symlink
+  逃逸。`local` client 是宿主用户本人，按宿主路径访问，只受它自己的 `--roots` 限制。
 - Review 固定 `read-only`；Task 最多 `workspace-write`；approval policy 固定
   `never`。
 - 不支持 `danger-full-access`、任意环境变量、任意 App Server method 或任意
-  `CODEX_HOME`。
+  `CODEX_HOME`：`sandboxed` client 的作业用隔离主目录，`local` client 的作业用宿主自己的
+  `CODEX_HOME`，由 token 的档位决定，请求不能指定。
 - 容器不应包含宿主 Codex 凭据。
+- `sandboxed` 限定的是作业在哪些目录里运行和写入，不是 Codex 能读到什么。作业里的 Codex 以宿主
+  用户身份运行，其只读沙箱默认可能不阻止读取 workspace 之外的文件（尚未在真实 Codex 上验证）；
+  若如此，容器 client 可以让 Codex 读出宿主用户能读的任何文件，包括 `local` token。
 - transcript 流式校验、大小限制、owner 绑定、私有权限和短 TTL。
 - artifact 使用私有原子写入、长度与 SHA-256 校验，并只允许原 Job owner 读取。
 

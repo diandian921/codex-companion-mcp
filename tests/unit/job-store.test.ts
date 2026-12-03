@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import Database from "better-sqlite3";
+
 import { JobStore } from "../../src/jobs/job-store.js";
 import { ArtifactStore } from "../../src/artifacts/artifact-store.js";
 import { removeAfterTests } from "../support/cleanup.js";
@@ -96,7 +98,7 @@ test("startup reconciliation marks running jobs interrupted and preserves queued
   assert.deepEqual(store.events(running.jobId), []);
 });
 
-test("client records persist allowed roots and per-client concurrency", (t) => {
+test("client records persist allowed roots, per-client concurrency and the profile", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-client-policy-"));
   removeAfterTests(root);
   const store = new JobStore(path.join(root, "jobs.sqlite3"));
@@ -115,8 +117,57 @@ test("client records persist allowed roots and per-client concurrency", (t) => {
     enabled: true,
     capabilities: ["review"],
     allowedRoots: ["/workspace/team"],
-    maxActiveJobs: 2
+    maxActiveJobs: 2,
+    // A record written without a profile is a sandboxed client.
+    profile: "sandboxed"
   });
+
+  store.upsertClient({ clientId: "mine", tokenHash: "b".repeat(64), enabled: true, allowedRoots: [], profile: "local" });
+  const mine = store.listClients().find((record) => record.clientId === "mine");
+  assert.deepEqual({ profile: mine?.profile, allowedRoots: mine?.allowedRoots }, { profile: "local", allowedRoots: [] });
+});
+
+test("clients recorded before profiles existed stay sandboxed", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-client-migration-"));
+  removeAfterTests(root);
+  const file = path.join(root, "jobs.sqlite3");
+  // The clients table as it was, with one client in it.
+  const before = new Database(file);
+  before.exec(`
+    CREATE TABLE clients (
+      client_id TEXT PRIMARY KEY,
+      token_hash TEXT NOT NULL,
+      pending_token_hash TEXT,
+      capabilities_json TEXT NOT NULL,
+      allowed_roots_json TEXT NOT NULL DEFAULT '[]',
+      max_active_jobs INTEGER NOT NULL DEFAULT 1,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL
+    );
+    INSERT INTO clients (client_id, token_hash, capabilities_json, allowed_roots_json, updated_at)
+    VALUES ('cc', '${"c".repeat(64)}', '["review","write"]', '["/workspace"]', '2026-01-01T00:00:00.000Z');
+  `);
+  before.close();
+
+  const store = new JobStore(file);
+  t.after(() => store.close());
+  assert.deepEqual(store.listClients(), [{
+    clientId: "cc",
+    tokenHash: "c".repeat(64),
+    enabled: true,
+    capabilities: ["review", "write"],
+    allowedRoots: ["/workspace"],
+    maxActiveJobs: 1,
+    profile: "sandboxed"
+  }]);
+
+  // Only the exact value that widens access does so; anything else written there is sandboxed.
+  for (const stored of ["LOCAL", "trusted", "", "local "]) {
+    const raw = new Database(file);
+    raw.prepare("UPDATE clients SET profile = ? WHERE client_id = 'cc'").run(stored);
+    raw.close();
+    assert.equal(store.listClients()[0]?.profile, "sandboxed", JSON.stringify(stored));
+  }
 });
 
 test("Stop gate leases atomically reuse active and matching completed Jobs", (t) => {
