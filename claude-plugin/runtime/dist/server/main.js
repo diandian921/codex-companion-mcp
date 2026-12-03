@@ -20445,7 +20445,8 @@ function reply(res, status, body) {
 }
 
 // src/server/daemon-lock.ts
-import { mkdirSync as mkdirSync4 } from "node:fs";
+import { execFileSync as execFileSync2 } from "node:child_process";
+import { mkdirSync as mkdirSync4, readFileSync as readFileSync3 } from "node:fs";
 import path8 from "node:path";
 import { DatabaseSync } from "node:sqlite";
 var LOCK_FILE = "daemon.lock.sqlite3";
@@ -20475,6 +20476,12 @@ var DaemonLock = class _DaemonLock {
       }
       throw error2;
     }
+    try {
+      refuseWhileAnEarlierVersionRuns(root);
+    } catch (error2) {
+      db.close();
+      throw error2;
+    }
     return new _DaemonLock(db);
   }
   release() {
@@ -20483,6 +20490,27 @@ var DaemonLock = class _DaemonLock {
     this.#db.close();
   }
 };
+function refuseWhileAnEarlierVersionRuns(root) {
+  let record2;
+  try {
+    record2 = JSON.parse(readFileSync3(path8.join(root, "daemon.lock"), "utf8"));
+  } catch {
+    return;
+  }
+  const { pid, processStarted } = record2;
+  if (typeof pid !== "number" || typeof processStarted !== "string" || processStarted === "") return;
+  if (processStartTime(pid) !== processStarted) return;
+  throw new Error(
+    `An earlier version of Codex Companion is still running for ${root} (pid ${pid}). Stop it before starting this version.`
+  );
+}
+function processStartTime(pid) {
+  try {
+    return execFileSync2("ps", ["-p", String(pid), "-o", "lstart="], { encoding: "utf8", timeout: 2e3 }).trim();
+  } catch {
+    return "";
+  }
+}
 
 // src/server/retention-coordinator.ts
 var RetentionCoordinator = class {

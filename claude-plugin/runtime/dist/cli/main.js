@@ -201,9 +201,9 @@ function resolveClientTokenOptions(options) {
 }
 function requireSameProfile(record, profile) {
   const current = record?.profile ?? "sandboxed";
-  if (record?.enabled && current !== profile) {
+  if (record && current !== profile) {
     throw new Error(
-      `Client ${record.clientId} has profile ${current}; a client's profile cannot change. Pass --profile=${current}, or revoke it and create a client with a new id.`
+      `Client ${record.clientId} has profile ${current}; a client's profile cannot change. Pass --profile=${current}, or create a client with a new id${record.enabled ? " and revoke this one" : ""}.`
     );
   }
 }
