@@ -1,5 +1,5 @@
 import { AppServerBackend } from "../backend/app-server/app-server-backend.js";
-import type { BackendReviewRequest, BackendTaskRequest } from "../backend/codex-backend.js";
+import type { BackendProbe, BackendReviewRequest, BackendTaskRequest, CodexHome } from "../backend/codex-backend.js";
 import type { BackendTransferRequest } from "../backend/codex-backend.js";
 import { rm, unlink } from "node:fs/promises";
 import type { JobRecord } from "./job-store.js";
@@ -9,6 +9,8 @@ import { classifyError } from "../errors.js";
 import { stopProcessTree } from "../platform/process-tree.js";
 
 type RunMessage = { type: "run"; job: JobRecord; backend: WorkerBackendConfig };
+// Whether Codex is ready, asked of a worker because finding out starts Codex synchronously.
+type ProbeMessage = { type: "probe"; backend: WorkerBackendConfig; codexHome?: CodexHome };
 
 const controller = new AbortController();
 let disconnectKillTimer: NodeJS.Timeout | undefined;
@@ -32,12 +34,23 @@ process.once("disconnect", () => {
   }, 4_000);
 });
 
-process.once("message", (raw: RunMessage | { type: "cancel" }) => {
+process.once("message", (raw: RunMessage | ProbeMessage | { type: "cancel" }) => {
   if (raw.type === "run") void run(raw);
+  if (raw.type === "probe") void probe(raw);
 });
+
+async function probe(message: ProbeMessage): Promise<void> {
+  const backend = new AppServerBackend(message.backend);
+  const result = await backend.probe(message.codexHome ? { codexHome: message.codexHome } : {});
+  finishing = true;
+  if (disconnectKillTimer) clearTimeout(disconnectKillTimer);
+  await sendFinal({ type: "probe", probe: result });
+  if (process.connected) process.disconnect();
+}
 
 type OutgoingMessage =
   | { type: "result"; execution: unknown }
+  | { type: "probe"; probe: BackendProbe }
   | { type: "error"; code?: string; message: string };
 
 // Send the final (potentially multi-megabyte) message and resolve only after the IPC channel

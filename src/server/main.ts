@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import path from "node:path";
 
 import { loadSkills } from "@modelcontextprotocol/server/ext/skills/node";
@@ -5,7 +6,7 @@ import { loadSkills } from "@modelcontextprotocol/server/ext/skills/node";
 import { TokenAuthenticator, type ClientProfile } from "../auth/token-authenticator.js";
 import { AppServerBackend } from "../backend/app-server/app-server-backend.js";
 import { JobStore } from "../jobs/job-store.js";
-import { createWorkerExecutor } from "../jobs/worker-supervisor.js";
+import { createWorkerExecutor, createWorkerProbe } from "../jobs/worker-supervisor.js";
 import { terminateStaleWorkers } from "../jobs/stale-worker-recovery.js";
 import { createCompanionMcpServer } from "../mcp/create-server.js";
 import { WorkspacePolicy } from "../policy/workspace-policy.js";
@@ -19,8 +20,13 @@ import { classifyError } from "../errors.js";
 import { RetentionCoordinator } from "./retention-coordinator.js";
 import { parseDaemonConfig } from "./config.js";
 import { isMainModule } from "./main-module.js";
+import { ensureClientToken } from "./client-tokens.js";
 
-export function startDaemon(env: NodeJS.ProcessEnv = process.env) {
+/**
+ * Start the daemon. With an idle exit configured, it closes itself once it has had no request
+ * and no queued or running job for that long, and then calls `onIdleExit`.
+ */
+export function startDaemon(env: NodeJS.ProcessEnv = process.env, options: { onIdleExit?: (closedCleanly: boolean) => void } = {}) {
   const config = parseDaemonConfig(env);
   const { projectRoot, stateRoot, hostRoot, publicRoots } = config;
   const daemonLock = DaemonLock.acquire(stateRoot);
@@ -34,11 +40,37 @@ export function startDaemon(env: NodeJS.ProcessEnv = process.env) {
       runtimeCodexHome: path.join(stateRoot, "codex-home"),
       runtimeHome: path.join(stateRoot, "runtime-home")
     });
+    // Whether Codex is ready is found out in a worker: doing so starts Codex synchronously.
+    const workerEntry = path.join(projectRoot, "dist", "jobs", "worker-main.js");
+    const workerBackend = {
+      projectRoot,
+      probeCwd: hostRoot,
+      hostCodexHome: config.hostCodexHome,
+      runtimeCodexHome: path.join(stateRoot, "codex-home"),
+      runtimeHome: path.join(stateRoot, "runtime-home")
+    };
+    const probes = createWorkerProbe({ workerEntry, backend: workerBackend, env });
+    cleanupOnFailure.push(() => probes.close());
     const readiness = new ReadinessGate(
-      backend,
+      { probe: () => probes.probe() },
       config.supportedCodexVersion,
       { mode: config.versionMode }
     );
+    // The host user's own client, for a daemon started on demand. It is issued here, under the
+    // daemon's lock, so that sessions starting the daemon at the same time cannot replace each
+    // other's token; one that is already valid is kept.
+    if (config.localTokenFile) {
+      ensureClientToken({
+        clientId: "local",
+        stateRoot,
+        tokenFile: config.localTokenFile,
+        profile: "local",
+        capabilities: ["review", "write", "transfer", "host_transfer_path"],
+        allowedRoots: [],
+        maxActiveJobs: 2,
+        workspaceRoot: hostRoot
+      });
+    }
     const store = new JobStore(path.join(stateRoot, "jobs.sqlite3"), {
       resultTtlMs: config.resultTtlMs
     });
@@ -78,17 +110,7 @@ export function startDaemon(env: NodeJS.ProcessEnv = process.env) {
           hostReadiness?.invalidate();
         }
       },
-      executor: createWorkerExecutor({
-        workerEntry: path.join(projectRoot, "dist", "jobs", "worker-main.js"),
-        killGraceMs: config.cancelGraceMs,
-        backend: {
-          projectRoot,
-          probeCwd: hostRoot,
-          hostCodexHome: config.hostCodexHome,
-          runtimeCodexHome: path.join(stateRoot, "codex-home"),
-          runtimeHome: path.join(stateRoot, "runtime-home")
-        }
-      })
+      executor: createWorkerExecutor({ workerEntry, killGraceMs: config.cancelGraceMs, backend: workerBackend })
     });
     // The skills this daemon offers over MCP: all of them or, if one is not valid, none. Without
     // them it still serves its tools.
@@ -102,7 +124,7 @@ export function startDaemon(env: NodeJS.ProcessEnv = process.env) {
     let hostReadiness: ReadinessGate | undefined;
     const readinessFor = (profile: ClientProfile) => profile === "local"
       ? (hostReadiness ??= new ReadinessGate(
-          { probe: () => backend.probe({ codexHome: "host" }) },
+          { probe: () => probes.probe("host") },
           config.supportedCodexVersion,
           { mode: config.versionMode }
         ))
@@ -111,6 +133,16 @@ export function startDaemon(env: NodeJS.ProcessEnv = process.env) {
       authenticator: new TokenAuthenticator(() => store.listClients()),
       uploadStore,
       getReadiness: () => readiness.snapshot(),
+      // A daemon that issues the host user's token proves it holds it: an HMAC of the caller's
+      // nonce keyed with the token's hash, which the caller can compute from its token file.
+      ...(config.localTokenFile
+        ? {
+            proveIdentity: (nonce: string) => {
+              const local = store.listClients().find((record) => record.clientId === "local" && record.enabled);
+              return local ? createHmac("sha256", local.tokenHash).update(nonce).digest("hex") : undefined;
+            }
+          }
+        : {}),
       createServer: async (client) => {
         const catalog = await skills;
         const profile = client.profile ?? "sandboxed";
@@ -131,6 +163,19 @@ export function startDaemon(env: NodeJS.ProcessEnv = process.env) {
       }
     });
     const { host, port } = config;
+    // Requests still open, a long wait for a job included, and when the last one began or ended.
+    // A health check is not work: it neither keeps the daemon nor counts as activity.
+    let openRequests = 0;
+    let lastActivity = Date.now();
+    app.on("request", (req, res) => {
+      if (req.url?.startsWith("/healthz")) return;
+      openRequests += 1;
+      lastActivity = Date.now();
+      res.once("close", () => {
+        openRequests -= 1;
+        lastActivity = Date.now();
+      });
+    });
     const listener = app.listen(port, host, () => {
       service.start();
       console.error(`codex-companion-mcp listening on http://${host}:${port}/mcp`);
@@ -139,13 +184,39 @@ export function startDaemon(env: NodeJS.ProcessEnv = process.env) {
     retention.start();
     // Ownership of the live resources now belongs to close(); failure cleanup must no longer run.
     cleanupOnFailure.length = 0;
-    let closed = false;
-    const close = async () => {
-      if (closed) return;
-      closed = true;
+    let idleTimer: NodeJS.Timeout | undefined;
+    if (config.idleExitMs !== undefined) {
+      const idleExitMs = config.idleExitMs;
+      idleTimer = setInterval(() => {
+        let busy: boolean;
+        try {
+          // A queued or running job keeps the daemon: exiting would end it.
+          busy = openRequests > 0 || store.listQueued().length > 0 || store.listRunning().length > 0;
+        } catch (error) {
+          // Not knowing whether there is work is no reason to stop, nor to crash.
+          console.error(`codex-companion-mcp idle check failed: ${error instanceof Error ? error.message : String(error)}`);
+          return;
+        }
+        if (busy) lastActivity = Date.now();
+        else if (Date.now() - lastActivity >= idleExitMs) {
+          console.error(`codex-companion-mcp idle for ${idleExitMs} ms; exiting`);
+          void close().then(() => true, (error: unknown) => {
+            console.error(`codex-companion-mcp cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+            return false;
+          }).then((closedCleanly) => options.onIdleExit?.(closedCleanly));
+        }
+      }, Math.max(50, Math.min(30_000, Math.floor(idleExitMs / 4))));
+      idleTimer.unref();
+    }
+    // Closing is one operation: asking again, as a signal during an idle exit does, waits for it.
+    let closing: Promise<void> | undefined;
+    const close = () => (closing ??= closeOnce());
+    const closeOnce = async () => {
+      if (idleTimer) clearInterval(idleTimer);
       const failures: unknown[] = [];
       try {
         try {
+          probes.close();
           await retention.stop();
         } catch (error) {
           failures.push(error);
@@ -198,8 +269,8 @@ export function startDaemon(env: NodeJS.ProcessEnv = process.env) {
 }
 
 if (isMainModule(import.meta.url)) {
-  const daemon = startDaemon();
+  const daemon = startDaemon(process.env, { onIdleExit: (closedCleanly) => process.exit(closedCleanly ? 0 : 1) });
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
-    process.once(signal, () => void daemon.close().finally(() => process.exit(0)));
+    process.once(signal, () => void daemon.close().then(() => process.exit(0), () => process.exit(1)));
   }
 }

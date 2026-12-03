@@ -20,6 +20,9 @@ export function createHttpGateway(options: {
   createServer: (client: ClientTokenRecord) => McpServer | Promise<McpServer>;
   uploadStore?: UploadStore;
   getReadiness?: () => ReadinessState | undefined;
+  // Answers `/healthz?proof=<nonce>` with a proof that this daemon holds a client's token,
+  // computed without revealing it. A client checks it before it sends the token anywhere.
+  proveIdentity?: (nonce: string) => string | undefined;
 }): Server {
   // The SDK handler serves the current protocol revision and, statelessly, the earlier ones,
   // building one server per request. It never authenticates: the client this gateway verified
@@ -48,14 +51,16 @@ export function createHttpGateway(options: {
       return reply(res, 403, { jsonrpc: "2.0", error: { code: -32000, message: rejected }, id: null });
     }
     const pathname = routePath(req.url);
-    if (pathname === "/healthz" && (req.method === "GET" || req.method === "HEAD")) return health(res);
+    if (pathname === "/healthz" && (req.method === "GET" || req.method === "HEAD")) return health(req, res);
     if (pathname === "/mcp" && req.method === "POST") return mcp(req, res);
     if (pathname === "/mcp") return reply(res, 405, { error: "method_not_allowed" });
     if (pathname === "/uploads" && req.method === "POST") return upload(req, res);
     return reply(res, 404, { error: "not_found" });
   };
 
-  const health = (res: ServerResponse): void => {
+  const health = (req: IncomingMessage, res: ServerResponse): void => {
+    const nonce = new URL(req.url ?? "/", "http://gateway.invalid").searchParams.get("proof");
+    const proof = nonce && /^[0-9a-f]{32,128}$/.test(nonce) ? options.proveIdentity?.(nonce) : undefined;
     const readiness = options.getReadiness?.();
     const ok = options.getReadiness ? readiness?.ready === true : true;
     const publicReadiness = readiness
@@ -71,7 +76,7 @@ export function createHttpGateway(options: {
           backend: readiness.backend
         }
       : { ready: false };
-    reply(res, ok ? 200 : 503, { ok, readiness: publicReadiness });
+    reply(res, ok ? 200 : 503, { ok, readiness: publicReadiness, ...(proof ? { proof } : {}) });
   };
 
   const mcp = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
