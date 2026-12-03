@@ -2,18 +2,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { ensureOwnDaemon, gatewaySetup, readToken } from "./gateway-client.mjs";
 import { localGatewayUrl } from "./local-gateway-url.mjs";
 
 const source = resolveSource(process.argv[2]);
-const inContainer = fs.existsSync("/.dockerenv");
-const uploadUrl = localGatewayUrl(
-  process.env.CODEX_COMPANION_URL ??
-    (inContainer ? "http://host.docker.internal:47831/mcp" : "http://127.0.0.1:47831/mcp"),
-  "/uploads"
-);
-const tokenFile = process.env.CODEX_COMPANION_TOKEN_FILE ??
-  path.join(os.homedir(), ".config", "codex-companion", "token");
-const token = fs.readFileSync(tokenFile, "utf8").trim();
+const setup = gatewaySetup();
+const uploadUrl = localGatewayUrl(setup.url.href, "/uploads");
+if (setup.ownDaemon) await ensureOwnDaemon(setup);
+const token = readToken(setup);
 const response = await fetch(uploadUrl, {
   method: "POST",
   headers: { authorization: `Bearer ${token}`, "content-type": "application/x-ndjson" },
