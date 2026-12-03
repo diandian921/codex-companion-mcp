@@ -78,7 +78,7 @@ task/review → jobId → status（阻塞并推送进度）→ result → 汇报
 ## 前置条件
 
 - macOS。
-- Node.js 22+ 和 npm。
+- Node.js 22.13+（使用内置的 `node:sqlite`，不再需要编译原生模块）和 npm。
 - 宿主已经安装并登录 `codex`。
 - 当前默认严格验证 Codex CLI `0.144.1`。
 - 如需容器访问，容器必须能通过 `host.docker.internal` 访问宿主，并把宿主工作区挂载到
@@ -94,7 +94,6 @@ task/review → jobId → status（阻塞并推送进度）→ result → 汇报
 
 ```bash
 npm ci
-npm rebuild better-sqlite3 --build-from-source
 npm run typecheck
 npm test
 npm run build
@@ -112,9 +111,6 @@ node dist/cli/main.js doctor
   `~/.codex-companion/tokens/cc`；
 - 把 daemon 的 runtime、保留期、取消宽限、status 等待窗口、版本兼容和 workspace
   policy 固化到 LaunchAgent。
-
-若 `npm ci` 后出现 `Could not locate the bindings file`，说明当前 npm 源没有提供匹配
-Node ABI 的 `better-sqlite3` 预编译产物，执行上面的 native rebuild。
 
 ### 2. 把 `cc` token 安全写入容器
 
@@ -350,7 +346,6 @@ transcript 或 reasoning。
 ```bash
 git pull --ff-only
 npm ci
-npm rebuild better-sqlite3 --build-from-source
 npm run typecheck
 npm test
 npm run build
