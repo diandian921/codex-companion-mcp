@@ -58,8 +58,9 @@ export function generateClientToken(options: ClientTokenOptions): { clientId: st
       profile
     };
     // During a rotation both hashes are accepted. If the process stops after either durable
-    // step, the token currently present on disk still authenticates.
-    store.upsertClient(previous
+    // step, the token currently present on disk still authenticates. A revoked token is not
+    // carried along: enabling the client again must not make it valid, even for a moment.
+    store.upsertClient(previous?.enabled
       ? { ...next, tokenHash: previous.tokenHash, pendingTokenHash: next.tokenHash }
       : next);
     commitStagedToken(stagedTokenFile, tokenFile);
@@ -87,10 +88,13 @@ export function generateClientToken(options: ClientTokenOptions): { clientId: st
 /**
  * Make an install-managed token usable without rotating a token that is already valid.
  * This repairs stale files, missing/revoked database records and a crash-pending rotation.
+ * With `keepRevoked`, a revoked client is left revoked instead: nothing is issued, and only an
+ * explicit `token rotate` enables it again.
  */
 export function ensureClientToken(
-  options: ClientTokenOptions
-): { clientId: string; tokenFile: string; rotated: boolean } {
+  options: ClientTokenOptions,
+  { keepRevoked = false }: { keepRevoked?: boolean } = {}
+): { clientId: string; tokenFile: string; rotated: boolean; revoked?: true } {
   const resolved = resolveClientTokenOptions(options);
   prepareTokenDirectories(resolved);
   const store = new JobStore(path.join(resolved.stateRoot, "jobs.sqlite3"));
@@ -98,6 +102,9 @@ export function ensureClientToken(
   try {
     let record = store.listClients().find((candidate) => candidate.clientId === resolved.clientId);
     record = reconcilePendingRotation(store, record, resolved.tokenFile);
+    if (keepRevoked && record && !record.enabled) {
+      return { clientId: resolved.clientId, tokenFile: resolved.tokenFile, rotated: false, revoked: true };
+    }
     const fileHash = readTokenHash(resolved.tokenFile);
     requireSameProfile(record, resolved.profile);
     usable = Boolean(record?.enabled && fileHash && record.tokenHash === fileHash);

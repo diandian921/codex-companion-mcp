@@ -126,12 +126,15 @@ test("task and status skills fetch a terminal Job result before reporting it", (
 });
 
 test("plugin connector reads a token file and never prints the token", () => {
-  const content = readFileSync(
-    path.join(process.cwd(), "claude-plugin", "scripts", "connector.mjs"),
-    "utf8"
-  );
-  assert.match(content, /CODEX_COMPANION_TOKEN_FILE/);
-  assert.doesNotMatch(content, /console\.(?:log|error)\([^\n]*token/);
+  // The connector finds its token through the module shared by the plugin's scripts.
+  const script = (file: string) => readFileSync(path.join(process.cwd(), "claude-plugin", "scripts", file), "utf8");
+  const connector = script("connector.mjs");
+  const gatewayClient = script("gateway-client.mjs");
+  assert.match(connector, /from "\.\/gateway-client\.mjs"/);
+  assert.match(gatewayClient, /CODEX_COMPANION_TOKEN_FILE/);
+  for (const content of [connector, gatewayClient]) {
+    assert.doesNotMatch(content, /console\.(?:log|error)\([^\n]*token/);
+  }
 });
 
 test("the package and Claude plugin use one canonical connector implementation", () => {

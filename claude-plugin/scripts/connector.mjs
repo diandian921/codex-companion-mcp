@@ -1,17 +1,19 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import readline from "node:readline";
 
-import { localGatewayUrl } from "./local-gateway-url.mjs";
+import { ensureOwnDaemon, gatewaySetup, readToken, revokedMessage } from "./gateway-client.mjs";
 
-const inContainer = fs.existsSync("/.dockerenv");
-const url = localGatewayUrl(process.env.CODEX_COMPANION_URL ??
-  (inContainer ? "http://host.docker.internal:47831/mcp" : "http://127.0.0.1:47831/mcp"));
-const tokenFile = process.env.CODEX_COMPANION_TOKEN_FILE ??
-  path.join(os.homedir(), ".config", "codex-companion", "token");
-const token = fs.readFileSync(tokenFile, "utf8").trim();
-if (!token) throw new Error(`Empty Codex Companion token file: ${tokenFile}`);
+const setup = gatewaySetup();
+const { url } = setup;
+if (setup.ownDaemon) {
+  try {
+    await ensureOwnDaemon(setup);
+  } catch (error) {
+    process.stderr.write(`Codex Companion: ${error.message}\n`);
+    process.exit(1);
+  }
+}
+// Read again whenever the plugin's own daemon has to be started anew (see forward).
+let token = readToken(setup);
 
 // Three independent bounds, per the native-tasks design:
 //   connect  — time to receive response headers (first byte);
@@ -81,7 +83,25 @@ async function forward(line, request) {
     });
   }
   try {
-    return await exchange(line, request, controller);
+    try {
+      return await exchange(line, request, controller);
+    } catch (error) {
+      // The plugin's own daemon proved who it is before the token was sent, so refusing it means
+      // the token this session holds was revoked. A token rotated since, as the message below
+      // asks, is the one to use now; a refused request reached nothing, so it is sent again.
+      if (!dropped && setup.ownDaemon && error.status === 401) {
+        const current = readToken(setup);
+        if (current === token) throw new Error(revokedMessage(setup));
+        token = current;
+        return await exchange(line, request, controller);
+      }
+      // The plugin's own daemon exits when idle. Nothing listening means the request reached no
+      // one, so after starting the daemon again it can be sent once more.
+      if (dropped || !setup.ownDaemon || !error.unreachable) throw error;
+      await ensureOwnDaemon(setup);
+      token = readToken(setup);
+      return await exchange(line, request, controller);
+    }
   } catch (error) {
     throw dropped ? DROPPED : error;
   } finally {
@@ -118,7 +138,8 @@ async function exchange(line, request, controller) {
         signal: controller.signal
       });
     } catch (error) {
-      throw new Error(controller.signal.aborted ? reason || "request aborted" : error.message);
+      if (controller.signal.aborted) throw new Error(reason || "request aborted");
+      throw Object.assign(new Error(error.message), { unreachable: error.cause?.code === "ECONNREFUSED" });
     }
     clearTimeout(connectTimer);
     connectTimer = undefined;
@@ -132,7 +153,7 @@ async function exchange(line, request, controller) {
       // answer to this request and goes to the client as it is. Anything else is the gateway
       // failing.
       if (!response.ok && !isJsonRpcError(body)) {
-        throw new Error(`gateway returned HTTP ${response.status}: ${body.slice(0, 500)}`);
+        throw Object.assign(new Error(`gateway returned HTTP ${response.status}: ${body.slice(0, 500)}`), { status: response.status });
       }
       emit(body);
       return;

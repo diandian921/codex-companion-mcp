@@ -3,20 +3,22 @@ import {
   JobStore,
   PROXY_ENV_NAMES,
   ReadinessGate,
-  hashToken,
+  ensureClientToken,
+  generateClientToken,
   parseCapabilities,
   parseDaemonConfig,
-  parseProfile
-} from "../chunks/chunk-MI5CEXV4.js";
+  parseProfile,
+  revokeClientToken
+} from "../chunks/chunk-5GU6H5QH.js";
 import {
   AppServerBackend
 } from "../chunks/chunk-FKBSBFF5.js";
 
 // src/cli/main.ts
-import { existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync2 } from "node:fs";
+import { existsSync as existsSync2, mkdirSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import os2 from "node:os";
-import path3 from "node:path";
+import os from "node:os";
+import path2 from "node:path";
 
 // src/deploy/launch-agent.ts
 import { randomBytes } from "node:crypto";
@@ -114,179 +116,11 @@ async function doctor(env = process.env, dependencies = {}) {
   };
 }
 
-// src/server/client-tokens.ts
-import { randomBytes as randomBytes2 } from "node:crypto";
-import { chmodSync as chmodSync2, mkdirSync, readFileSync, realpathSync, renameSync as renameSync2, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
-import os from "node:os";
-import path2 from "node:path";
-function generateClientToken(options) {
-  const resolved = resolveClientTokenOptions(options);
-  const { clientId, stateRoot, tokenFile, capabilities, allowedRoots, maxActiveJobs, profile } = resolved;
-  prepareTokenDirectories(resolved);
-  const token = randomBytes2(32).toString("base64url");
-  const stagedTokenFile = stageTokenWrite(tokenFile, `${token}
-`);
-  let store;
-  let previous;
-  let tokenFileCommitted = false;
-  try {
-    store = new JobStore(path2.join(stateRoot, "jobs.sqlite3"));
-    previous = store.listClients().find((record) => record.clientId === clientId);
-    previous = reconcilePendingRotation(store, previous, tokenFile);
-    requireSameProfile(previous, profile);
-    const next = {
-      clientId,
-      tokenHash: hashToken(token),
-      enabled: true,
-      capabilities,
-      allowedRoots,
-      maxActiveJobs,
-      profile
-    };
-    store.upsertClient(previous ? { ...next, tokenHash: previous.tokenHash, pendingTokenHash: next.tokenHash } : next);
-    commitStagedToken(stagedTokenFile, tokenFile);
-    tokenFileCommitted = true;
-    store.upsertClient(next);
-    return { clientId, tokenFile };
-  } catch (error) {
-    if (store && !tokenFileCommitted) {
-      try {
-        if (previous) store.upsertClient(previous);
-        else store.deleteClient(clientId);
-      } catch {
-      }
-    }
-    throw error;
-  } finally {
-    store?.close();
-    rmSync2(stagedTokenFile, { force: true });
-  }
-}
-function ensureClientToken(options) {
-  const resolved = resolveClientTokenOptions(options);
-  prepareTokenDirectories(resolved);
-  const store = new JobStore(path2.join(resolved.stateRoot, "jobs.sqlite3"));
-  let usable = false;
-  try {
-    let record = store.listClients().find((candidate) => candidate.clientId === resolved.clientId);
-    record = reconcilePendingRotation(store, record, resolved.tokenFile);
-    const fileHash = readTokenHash(resolved.tokenFile);
-    requireSameProfile(record, resolved.profile);
-    usable = Boolean(record?.enabled && fileHash && record.tokenHash === fileHash);
-    if (usable && record) {
-      const desired = {
-        ...record,
-        capabilities: resolved.capabilities,
-        allowedRoots: resolved.allowedRoots,
-        maxActiveJobs: resolved.maxActiveJobs,
-        profile: resolved.profile,
-        enabled: true
-      };
-      if (!samePolicy(record, desired)) store.upsertClient(desired);
-    }
-  } finally {
-    store.close();
-  }
-  if (usable) return { clientId: resolved.clientId, tokenFile: resolved.tokenFile, rotated: false };
-  return { ...generateClientToken(resolved), rotated: true };
-}
-function resolveClientTokenOptions(options) {
-  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(options.clientId)) throw new Error("Invalid client id.");
-  const stateRoot = path2.resolve(options.stateRoot ?? path2.join(os.homedir(), ".codex-companion"));
-  const tokenFile = path2.resolve(
-    options.tokenFile ?? path2.join(os.homedir(), ".config", "codex-companion", "token")
-  );
-  const capabilities = options.capabilities ?? ["review", "write", "transfer"];
-  const profile = options.profile ?? "sandboxed";
-  const allowedRoots = [...new Set(options.allowedRoots ?? (profile === "local" ? [] : ["/workspace"]))];
-  const maxActiveJobs = options.maxActiveJobs ?? 1;
-  if (profile !== "local" && allowedRoots.length === 0) throw new Error("At least one allowed root is required.");
-  if (profile === "local" && options.workspaceRoot && isInside(options.workspaceRoot, tokenFile)) {
-    throw new Error("The token of a local client must be kept outside the shared workspace.");
-  }
-  if (allowedRoots.some((root) => !path2.isAbsolute(root))) {
-    throw new Error("Allowed roots must be absolute paths.");
-  }
-  if (!Number.isInteger(maxActiveJobs) || maxActiveJobs < 1 || maxActiveJobs > 2) {
-    throw new Error("maxActiveJobs must be 1 or 2.");
-  }
-  return { clientId: options.clientId, stateRoot, tokenFile, capabilities, allowedRoots, maxActiveJobs, profile };
-}
-function requireSameProfile(record, profile) {
-  const current = record?.profile ?? "sandboxed";
-  if (record && current !== profile) {
-    throw new Error(
-      `Client ${record.clientId} has profile ${current}; a client's profile cannot change. Pass --profile=${current}, or create a client with a new id${record.enabled ? " and revoke this one" : ""}.`
-    );
-  }
-}
-function isInside(directory, file) {
-  const real = (target) => {
-    try {
-      return realpathSync.native(target);
-    } catch {
-      const parent = path2.dirname(target);
-      return parent === target ? target : path2.join(real(parent), path2.basename(target));
-    }
-  };
-  const relative = path2.relative(real(path2.resolve(directory)), real(path2.resolve(file)));
-  return relative !== "" && relative !== ".." && !relative.startsWith(`..${path2.sep}`) && !path2.isAbsolute(relative);
-}
-function prepareTokenDirectories(options) {
-  mkdirSync(options.stateRoot, { recursive: true, mode: 448 });
-  mkdirSync(path2.dirname(options.tokenFile), { recursive: true, mode: 448 });
-}
-function revokeClientToken(options) {
-  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(options.clientId)) throw new Error("Invalid client id.");
-  const stateRoot = path2.resolve(options.stateRoot ?? path2.join(os.homedir(), ".codex-companion"));
-  const store = new JobStore(path2.join(stateRoot, "jobs.sqlite3"));
-  try {
-    return store.revokeClient(options.clientId);
-  } finally {
-    store.close();
-  }
-}
-function stageTokenWrite(file, content) {
-  const temporary = `${file}.${process.pid}.${randomBytes2(6).toString("hex")}.tmp`;
-  writeFileSync2(temporary, content, { mode: 384 });
-  chmodSync2(temporary, 384);
-  return temporary;
-}
-function commitStagedToken(temporary, file) {
-  renameSync2(temporary, file);
-}
-function reconcilePendingRotation(store, record, tokenFile) {
-  if (!record?.pendingTokenHash) return record;
-  let fileHash;
-  try {
-    fileHash = hashToken(readFileSync(tokenFile, "utf8").trim());
-  } catch {
-  }
-  const { pendingTokenHash, ...stableRecord } = record;
-  const reconciled = {
-    ...stableRecord,
-    tokenHash: fileHash === pendingTokenHash ? pendingTokenHash : record.tokenHash
-  };
-  store.upsertClient(reconciled);
-  return reconciled;
-}
-function readTokenHash(tokenFile) {
-  try {
-    const token = readFileSync(tokenFile, "utf8").trim();
-    return token ? hashToken(token) : void 0;
-  } catch {
-    return void 0;
-  }
-}
-function samePolicy(left, right) {
-  return left.enabled === right.enabled && left.maxActiveJobs === right.maxActiveJobs && JSON.stringify(left.capabilities ?? []) === JSON.stringify(right.capabilities ?? []) && JSON.stringify(left.allowedRoots ?? []) === JSON.stringify(right.allowedRoots ?? []);
-}
-
 // src/cli/main.ts
 var LABEL = "com.local.codex-companion-mcp";
 var uid = process.getuid?.() ?? 0;
 var domain = `gui/${uid}`;
-var plistPath = path3.join(os2.homedir(), "Library", "LaunchAgents", `${LABEL}.plist`);
+var plistPath = path2.join(os.homedir(), "Library", "LaunchAgents", `${LABEL}.plist`);
 async function main() {
   const [command, subcommand] = process.argv.slice(2);
   switch (command) {
@@ -347,13 +181,13 @@ async function main() {
 function install() {
   const config = parseDaemonConfig();
   const { projectRoot, stateRoot } = config;
-  if (!existsSync2(path3.join(projectRoot, "dist", "server", "main.js"))) {
+  if (!existsSync2(path2.join(projectRoot, "dist", "server", "main.js"))) {
     throw new Error("Build missing. Run npm ci && npm run build first.");
   }
   assertCompatibleCodex(config.supportedCodexVersion, config.versionMode);
-  mkdirSync2(path3.join(stateRoot, "logs"), { recursive: true, mode: 448 });
-  mkdirSync2(path3.dirname(plistPath), { recursive: true });
-  const hostToken = path3.join(os2.homedir(), ".config", "codex-companion", "token");
+  mkdirSync(path2.join(stateRoot, "logs"), { recursive: true, mode: 448 });
+  mkdirSync(path2.dirname(plistPath), { recursive: true });
+  const hostToken = path2.join(os.homedir(), ".config", "codex-companion", "token");
   ensureClientToken({
     clientId: "host-claude",
     stateRoot,
@@ -361,9 +195,9 @@ function install() {
     maxActiveJobs: 2,
     capabilities: ["review", "write", "transfer", "host_transfer_path"]
   });
-  const ccToken = path3.join(stateRoot, "tokens", "cc");
+  const ccToken = path2.join(stateRoot, "tokens", "cc");
   ensureClientToken({ clientId: "cc", stateRoot, tokenFile: ccToken });
-  const nodeDir = path3.dirname(process.execPath);
+  const nodeDir = path2.dirname(process.execPath);
   const proxyEnv = Object.fromEntries(
     PROXY_ENV_NAMES.flatMap((name) => process.env[name] ? [[name, process.env[name]]] : [])
   );
@@ -418,9 +252,9 @@ function uninstall(purge) {
 function printLogs() {
   const { stateRoot } = parseDaemonConfig();
   for (const name of ["daemon.out.log", "daemon.err.log"]) {
-    const file = path3.join(stateRoot, "logs", name);
+    const file = path2.join(stateRoot, "logs", name);
     if (existsSync2(file)) console.log(`== ${name} ==
-${readFileSync2(file, "utf8").slice(-2e4)}`);
+${readFileSync(file, "utf8").slice(-2e4)}`);
   }
 }
 function run(command, args) {
