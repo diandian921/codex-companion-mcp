@@ -1,15 +1,23 @@
 import { readFileSync } from "node:fs";
 
-import { McpServer } from "@modelcontextprotocol/server";
+import {
+  CLIENT_CAPABILITIES_META_KEY,
+  McpServer,
+  ProtocolError,
+  ProtocolErrorCode,
+  type ClientCapabilities
+} from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 
 import type { CodexBackend } from "../backend/codex-backend.js";
 import type { CompanionService } from "../service/companion-service.js";
-import type { JobEvent } from "../jobs/job-store.js";
+import type { JobEvent, JobRecord } from "../jobs/job-store.js";
 import type { ClientCapability } from "../auth/token-authenticator.js";
 import type { ReadinessGate } from "../backend/readiness-gate.js";
 import { classifyError, CompanionError } from "../errors.js";
+import type { CompanionErrorCode } from "../errors.js";
 import { toJobResultView, toJobStatusView } from "../service/job-view.js";
+import { TASKS_EXTENSION, toJobTask } from "./job-tasks.js";
 
 const SERVER_VERSION = readServerVersion();
 
@@ -70,6 +78,9 @@ const jobResultShape = {
   result: z.unknown().optional(),
   partialResult: z.string().optional()
 };
+// What a tool that starts a job can end with. The call itself answers with the job's status;
+// a client that follows the job as a task receives the job's result under the same tool call.
+const jobResultObject = z.object(jobResultShape);
 const jobEventObject = z.object({
   jobId: z.string(),
   seq: z.number(),
@@ -89,7 +100,9 @@ const SERVER_INSTRUCTIONS = [
   "Every job tool returns a `jobId` at once. Call `status` with that id: it waits and streams " +
     "progress, and if it returns while the job is still running, call it again. Once the job is " +
     "terminal, call `result` for the answer; `status` never contains it. `cancel` stops a job, " +
-    "and `recent_jobs` finds a lost id.",
+    "and `recent_jobs` finds a lost id. If a job tool hands back the finished result itself (a " +
+    "client that follows jobs as tasks does this), that result is the answer and nothing is left " +
+    "to fetch.",
   "Paths such as `cwd` are absolute and must lie inside the workspace roots that `setup` reports. " +
     "Reviews never modify files; `task` may write inside the workspace unless `readOnly` is true.",
   "A large result comes back as an artifact reference: read it with `artifact` using encoding " +
@@ -99,7 +112,11 @@ const SERVER_INSTRUCTIONS = [
 export function createCompanionMcpServer(options: CompanionMcpServerOptions): McpServer {
   const server = new McpServer(
     { name: "codex-companion-mcp", version: SERVER_VERSION },
-    { instructions: SERVER_INSTRUCTIONS }
+    {
+      instructions: SERVER_INSTRUCTIONS,
+      // Jobs can be followed as tasks; there are none without a service to run them.
+      ...(options.service ? { capabilities: { extensions: { [TASKS_EXTENSION]: {} } } } : {})
+    }
   );
   if (options.service) {
     options.service.configureClient(
@@ -184,6 +201,65 @@ function registerJobTools(
   statusHeartbeatMs = 3_000,
   statusMaxWaitMs = 120_000
 ): void {
+  const progressOf = (job: JobRecord) => {
+    const event = service.latestEvent(clientId, job.jobId);
+    return event && { message: `${event.phase}: ${event.summary}`.slice(0, 200), at: event.createdAt };
+  };
+  const taskOf = (job: JobRecord) => toJobTask(job, {
+    progress: progressOf(job),
+    retentionMs: service.resultRetentionMs,
+    // What the `result` tool answers for the job, including its error answer once the result
+    // has expired. A run that failed is that answer marked as an error.
+    outcome: () => {
+      try {
+        return {
+          ...response(toJobResultView(service.result(clientId, job.jobId))),
+          ...(job.status === "failed" ? { isError: true } : {})
+        };
+      } catch (error) {
+        return failure(error);
+      }
+    }
+  });
+  // The answer of a tool that starts a job: the job's status, and, for a request that declares
+  // it can follow a task, the job as that task. Such a client polls `tasks/get` and hands the
+  // model the outcome, where any other client is told to call `status` and `result`.
+  const started = async (ctx: EnvelopeContext, submit: () => JobRecord | Promise<JobRecord>) => {
+    let job: JobRecord;
+    try {
+      job = await submit();
+    } catch (error) {
+      return failure(error);
+    }
+    const answer = response(toJobStatusView(job));
+    // What this very request declared. Only a request of the 2026-07-28 revision has an
+    // envelope; capabilities a client stated once for a whole connection do not count.
+    const declared = ctx.mcpReq.envelope?.[CLIENT_CAPABILITIES_META_KEY] as ClientCapabilities | undefined;
+    const followsTasks = declared?.extensions?.[TASKS_EXTENSION] !== undefined;
+    return followsTasks ? { ...answer, resultType: "task" as const, ...taskOf(job) } : answer;
+  };
+  // A task id is the job id and no credential: to anyone but the job's owner it does not exist.
+  const hidden: readonly CompanionErrorCode[] = ["JOB_NOT_FOUND", "FORBIDDEN"];
+  const ownedJob = (taskId: string): JobRecord => {
+    try {
+      return service.status(clientId, taskId);
+    } catch (error) {
+      if (!hidden.includes(classifyError(error).code)) throw error;
+      throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Unknown task.");
+    }
+  };
+  const taskParams = z.looseObject({ taskId: z.string() });
+  server.server.setRequestHandler("tasks/get", { params: taskParams, result: z.looseObject({}) }, async ({ taskId }) =>
+    taskOf(ownedJob(taskId))
+  );
+  server.server.setRequestHandler("tasks/cancel", { params: taskParams, result: z.looseObject({}) }, async ({ taskId }) => {
+    // Cancelling is a request about a task still under way. One that has ended keeps its
+    // status, also where the job layer would let an interrupted job be marked cancelled.
+    const { status } = ownedJob(taskId);
+    if (status === "queued" || status === "running") await service.cancel(clientId, taskId);
+    return {};
+  });
+
   server.registerTool(
     "stop_gate_acquire",
     {
@@ -225,18 +301,18 @@ function registerJobTools(
         model: z.string().optional(),
         shared: z.boolean().optional()
       }),
-      outputSchema: jobStatusObject,
+      outputSchema: jobResultObject,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
-    async (input) => handled(async () => {
+    async (input, ctx) => started(ctx, async () => {
       requireCapability(capabilities, "review");
       await readiness?.requireReady();
-      return toJobStatusView(service.submitReview(clientId, {
+      return service.submitReview(clientId, {
         cwd: input.cwd,
         target: input.target,
         ...(input.model ? { model: input.model } : {}),
         ...(input.shared === undefined ? {} : { shared: input.shared })
-      }));
+      });
     })
   );
 
@@ -326,13 +402,13 @@ function registerJobTools(
         effort: z.string().optional(),
         shared: z.boolean().optional()
       }),
-      outputSchema: jobStatusObject,
+      outputSchema: jobResultObject,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
     },
-    async (input) => handled(async () => {
+    async (input, ctx) => started(ctx, async () => {
       requireCapability(capabilities, "write");
       await readiness?.requireReady();
-      return toJobStatusView(service.submitTask(clientId, compactTaskInput(input)));
+      return service.submitTask(clientId, compactTaskInput(input));
     })
   );
 
@@ -345,17 +421,17 @@ function registerJobTools(
         "with this jobId — it blocks and streams progress until it finishes — then call `result` " +
         "with the same jobId and report those findings.",
       inputSchema: z.object({ cwd: z.string(), focus: z.string().optional(), model: z.string().optional() }),
-      outputSchema: jobStatusObject,
+      outputSchema: jobResultObject,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
-    async (input) => handled(async () => {
+    async (input, ctx) => started(ctx, async () => {
       requireCapability(capabilities, "review");
       await readiness?.requireReady();
-      return toJobStatusView(service.submitAdversarialReview(clientId, {
+      return service.submitAdversarialReview(clientId, {
         cwd: input.cwd,
         ...(input.focus ? { focus: input.focus } : {}),
         ...(input.model ? { model: input.model } : {})
-      }));
+      });
     })
   );
 
@@ -369,18 +445,18 @@ function registerJobTools(
         prompt: z.string().min(1),
         readOnly: z.boolean().optional()
       }),
-      outputSchema: jobStatusObject,
+      outputSchema: jobResultObject,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
     },
-    async (input) => handled(async () => {
+    async (input, ctx) => started(ctx, async () => {
       requireCapability(capabilities, "write");
       await readiness?.requireReady();
-      return toJobStatusView(service.resume(clientId, {
+      return service.resume(clientId, {
         prompt: input.prompt,
         ...(input.jobId ? { jobId: input.jobId } : {}),
         ...(input.threadId ? { threadId: input.threadId } : {}),
         ...(input.readOnly === undefined ? {} : { readOnly: input.readOnly })
-      }));
+      });
     })
   );
 
@@ -389,7 +465,7 @@ function registerJobTools(
     {
       description: "Return the durable result of an owned terminal Codex job.",
       inputSchema: z.object({ jobId: z.string().uuid() }),
-      outputSchema: z.object(jobResultShape),
+      outputSchema: jobResultObject,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     },
     async ({ jobId }) => handled(() => toJobResultView(service.result(clientId, jobId)))
@@ -504,18 +580,18 @@ function registerJobTools(
         sourcePath: z.string().optional(),
         uploadId: z.string().uuid().optional()
       }),
-      outputSchema: jobStatusObject,
+      outputSchema: jobResultObject,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
-    async (input) => handled(async () => {
+    async (input, ctx) => started(ctx, async () => {
       requireCapability(capabilities, "transfer");
       if (input.sourcePath) requireCapability(capabilities, "host_transfer_path");
       await readiness?.requireReady();
-      return toJobStatusView(await service.submitTransfer(clientId, {
+      return await service.submitTransfer(clientId, {
         cwd: input.cwd,
         ...(input.sourcePath ? { sourcePath: input.sourcePath } : {}),
         ...(input.uploadId ? { uploadId: input.uploadId } : {})
-      }));
+      });
     })
   );
 }
@@ -540,13 +616,20 @@ async function handled(fn: () => unknown | Promise<unknown>) {
   try {
     return response(await fn());
   } catch (error) {
-    const classified = classifyError(error);
-    const value = { error: { code: classified.code, message: classified.message } };
-    return {
-      ...response(value),
-      isError: true
-    };
+    return failure(error);
   }
+}
+
+/** The part of a tool call's context that holds the request's own protocol envelope. */
+type EnvelopeContext = { mcpReq: { envelope?: Record<string, unknown> } };
+
+function failure(error: unknown) {
+  const classified = classifyError(error);
+  const value = { error: { code: classified.code, message: classified.message } };
+  return {
+    ...response(value),
+    isError: true
+  };
 }
 
 function compactTaskInput(input: {

@@ -29,6 +29,9 @@ need, such as findings with file and line or a summary of the edits. Give one jo
 
 ## Wait and report
 
+If the tool call hands back the finished result itself, the job was followed for you: report
+that result and skip the steps below. Otherwise the call returns a `jobId`:
+
 1. Call `status` once with the `jobId`. It waits and streams progress; call it again only if it
    returns while the job is still running.
 2. When the job is terminal and `resultAvailable` is true, call `result` with the same `jobId`.

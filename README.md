@@ -59,7 +59,12 @@ flowchart LR
 - daemon 重启后继续排队 Job；中断的运行中 Job 标记为 `interrupted`，不会自动重跑写操作。
 - 同一个 `/mcp` 端点同时支持 MCP 2026-07-28 修订（无握手，每个请求自带协议版本）和此前
   的握手式修订；连接器会按消息内容补齐新修订要求的请求头。
-- 公开生命周期为持久化 `jobId → status → result`。原生 MCP Tasks 尚未接入生产工具面。
+- 公开生命周期为持久化 `jobId → status → result`。在请求中声明了 MCP Tasks 扩展的客户端
+  （仅 2026-07-28 修订）则直接把 Job 当作任务跟踪：发起 Job 的工具返回任务句柄，任务 ID
+  即 Job ID，客户端轮询 `tasks/get`、用 `tasks/cancel` 取消。任务完成时带的结果就是
+  `result` 工具对该 Job 的应答（Codex 运行失败时标记为错误）；被取消或因 daemon 重启而中断
+  的任务不带结果，其说明里会指出可凭 Job ID 调 `result` 取已保留的部分输出。两条路径共用
+  同一套 Job、归属校验和保留期。
 
 一次自动任务的正常流程是：
 
@@ -333,7 +338,7 @@ docker exec cc /home/claude/.npm-global/bin/claude plugin install codex-mcp@code
 最后新开 Claude Code 会话。可以用以下方式确认新增文件确实进入缓存：
 
 ```bash
-docker exec cc test -f /home/claude/.claude/plugins/cache/codex-companion-local/codex-mcp/0.1.2/scripts/local-gateway-url.mjs
+docker exec cc test -f /home/claude/.claude/plugins/cache/codex-companion-local/codex-mcp/0.1.3/scripts/local-gateway-url.mjs
 ```
 
 依赖或 vendored runtime 升级还必须运行：
