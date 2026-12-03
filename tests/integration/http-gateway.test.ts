@@ -81,6 +81,16 @@ test("loopback HTTP gateway requires a bearer token and serves MCP", async (t) =
   );
   assert.equal(await rawStatus(port, { method: "GET", path: "/mcp", headers: { authorization: `Bearer ${token}` }, body: "" }), 405);
   assert.equal(await rawStatus(port, { method: "POST", path: "/mcp", headers: { ...json, "content-length": 1024 } }), 401);
+  // A browser page states where it comes from; only local origins may talk to the gateway.
+  // Clients that are not browsers send no Origin and are unaffected.
+  assert.equal(await rawStatus(port, { method: "GET", path: "/healthz", headers: { origin: "https://evil.example" }, body: "" }), 403);
+  assert.equal(await rawStatus(port, { method: "GET", path: "/healthz", headers: { origin: "null" }, body: "" }), 403);
+  assert.equal(await rawStatus(port, { method: "GET", path: "/healthz", headers: { origin: "app://localhost" }, body: "" }), 403);
+  assert.equal(
+    await rawStatus(port, { method: "POST", path: "/mcp", headers: { ...json, origin: "https://evil.example", authorization: `Bearer ${token}` }, body: "{}" }),
+    403
+  );
+  assert.equal(await rawStatus(port, { method: "GET", path: "/healthz", headers: { origin: "http://localhost:5173" }, body: "" }), 200);
   // Routes keep matching as loosely as before: HEAD on the health check, a trailing slash, any case.
   assert.equal(await rawStatus(port, { method: "HEAD", path: "/healthz", headers: {}, body: "" }), 200);
   assert.equal(await rawStatus(port, { method: "POST", path: "/MCP/", headers: json, body: "{}" }), 401);

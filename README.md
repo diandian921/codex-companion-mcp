@@ -178,6 +178,11 @@ Claude Code 新会话中运行：
 | `/codex-mcp:cancel` | 取消排队或运行中的 Job | owner-bound |
 | `/codex-mcp:transfer` | 把 Claude transcript 导入可续接的 Codex thread | 受控上传 |
 
+这些命令以插件 skill 的形式提供（`claude-plugin/skills/`），只在用户输入时执行。另有一个由
+Claude 自行触发的 `delegate-to-codex` skill：当你要求把工作交给 Codex 或想要第二意见时，
+它指导 Claude 选择工具、等待并如实汇报结果。其中只有查看作业状态和结果的工具免确认，
+发起或取消作业仍按常规询问权限。
+
 MCP 工具面还提供：
 
 - `recent_jobs(cwd?, states?, limit?)`：只用于断线后找回当前 client 自己的 Job ID。
@@ -201,7 +206,8 @@ MCP 工具面还提供：
 
 最后一条完整 assistant 消息会持续写入有界 `partialResult`。即使 Worker 在 finalize
 阶段中断，`result` 仍可返回最后一段完整文本。超大结果会物化为带长度和 SHA-256 的
-owner-bound artifact，并支持损坏后从 TTL 内的 SQLite 真相重建。
+owner-bound artifact，并支持损坏后从 TTL 内的 SQLite 真相重建。`artifact` 默认返回 base64
+分块；传 `encoding: "utf8"` 可直接得到不截断字符的文本分块。
 
 ## Daemon 配置
 
@@ -321,7 +327,7 @@ docker exec cc /home/claude/.npm-global/bin/claude plugin install codex-mcp@code
 最后新开 Claude Code 会话。可以用以下方式确认新增文件确实进入缓存：
 
 ```bash
-docker exec cc test -f /home/claude/.claude/plugins/cache/codex-companion-local/codex-mcp/0.1.0/scripts/local-gateway-url.mjs
+docker exec cc test -f /home/claude/.claude/plugins/cache/codex-companion-local/codex-mcp/0.1.1/scripts/local-gateway-url.mjs
 ```
 
 依赖或 vendored runtime 升级还必须运行：
@@ -415,7 +421,8 @@ docker exec cc /home/claude/.npm-global/bin/claude plugin uninstall codex-mcp@co
 
 本项目面向同一 macOS 用户控制的可信本地客户端，不是公网服务或敌对多租户系统。
 
-- daemon 仅监听 loopback，并校验 Host allowlist。
+- daemon 仅监听 loopback，并校验 Host allowlist；带 `Origin` 头的请求只接受这些主机名上的
+  http(s) 网页来源。
 - 所有 MCP 和上传请求都要求独立 client token。
 - client 只能访问配置的 workspace 根和别名；拒绝 traversal、兄弟前缀和 symlink
   逃逸。

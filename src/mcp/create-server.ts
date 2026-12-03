@@ -41,6 +41,10 @@ export type CompanionMcpServerOptions = {
 
 const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled", "interrupted"]);
 const MAX_STATUS_EVENTS = 200;
+// A text chunk is JSON text carried inside a JSON result, so escaping can double its length.
+// 16 KiB keeps the whole tool result under the 50,000 characters above which Claude Code
+// writes a result to a file instead of handing it to the model.
+const DEFAULT_TEXT_CHUNK_BYTES = 16_384;
 
 // Shared output shapes so clients can validate structured results (SDK skips validation on
 // isError responses, so the coded-error path is unaffected).
@@ -74,11 +78,29 @@ const jobEventObject = z.object({
   createdAt: z.string()
 });
 
+// Sent to the client at connection time. Clients that load tools on demand decide from this
+// text whether to look for them, so what the server is for comes first; Claude Code reads at
+// most 4,096 characters.
+const SERVER_INSTRUCTIONS = [
+  "Delegates coding work to the OpenAI Codex CLI on the host: code review (`review`, " +
+    "`adversarial_review`), investigation and implementation tasks (`task`), and follow-ups on " +
+    "an earlier Codex thread (`resume`). " +
+    "Use these tools when the user asks for Codex, for a second opinion, or for an independent review.",
+  "Every job tool returns a `jobId` at once. Call `status` with that id: it waits and streams " +
+    "progress, and if it returns while the job is still running, call it again. Once the job is " +
+    "terminal, call `result` for the answer; `status` never contains it. `cancel` stops a job, " +
+    "and `recent_jobs` finds a lost id.",
+  "Paths such as `cwd` are absolute and must lie inside the workspace roots that `setup` reports. " +
+    "Reviews never modify files; `task` may write inside the workspace unless `readOnly` is true.",
+  "A large result comes back as an artifact reference: read it with `artifact` using encoding " +
+    "\"utf8\", or save it into the workspace with `export_result`."
+].join("\n\n");
+
 export function createCompanionMcpServer(options: CompanionMcpServerOptions): McpServer {
-  const server = new McpServer({
-    name: "codex-companion-mcp",
-    version: SERVER_VERSION
-  });
+  const server = new McpServer(
+    { name: "codex-companion-mcp", version: SERVER_VERSION },
+    { instructions: SERVER_INSTRUCTIONS }
+  );
   if (options.service) {
     options.service.configureClient(
       options.clientId ?? "local-client",
@@ -120,10 +142,7 @@ export function createCompanionMcpServer(options: CompanionMcpServerOptions): Mc
         capabilities: advertisedCapabilities(options.capabilities)
       };
 
-      return {
-        content: [{ type: "text", text: JSON.stringify(structuredContent, null, 2) }],
-        structuredContent
-      };
+      return response(structuredContent);
     }
   );
 
@@ -444,11 +463,16 @@ function registerJobTools(
   server.registerTool(
     "artifact",
     {
-      description: "Read a large owned Job result artifact as a bounded base64 chunk.",
+      description:
+        "Read a large owned Job result artifact one bounded chunk at a time; continue from " +
+        "`nextOffset` until `eof`. Pass encoding \"utf8\" to get the text itself: a chunk holds " +
+        "whole characters, at least one, so always read on from `nextOffset`. The default " +
+        "\"base64\" returns the exact bytes. Offsets and limit count bytes.",
       inputSchema: {
         artifactId: z.string().uuid(),
         offset: z.number().int().min(0).optional(),
-        limit: z.number().int().min(1).max(65_536).optional()
+        limit: z.number().int().min(1).max(65_536).optional(),
+        encoding: z.enum(["base64", "utf8"]).optional()
       },
       outputSchema: {
         artifactId: z.string(),
@@ -457,15 +481,17 @@ function registerJobTools(
         size: z.number(),
         sha256: z.string().regex(/^[a-f0-9]{64}$/),
         eof: z.boolean(),
+        encoding: z.enum(["base64", "utf8"]),
         data: z.string()
       },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     },
-    async ({ artifactId, offset, limit }) => handled(() => service.artifact(
+    async ({ artifactId, offset, limit, encoding }) => handled(() => service.artifact(
       clientId,
       artifactId,
       offset ?? 0,
-      limit ?? 65_536
+      limit ?? (encoding === "utf8" ? DEFAULT_TEXT_CHUNK_BYTES : 65_536),
+      encoding ?? "base64"
     ))
   );
 
@@ -501,13 +527,11 @@ function requireCapability(capabilities: Set<ClientCapability>, required: Client
   return true;
 }
 
+// The text block repeats the structured result, as the MCP specification asks for the sake of
+// clients that read only `content`; a placeholder there leaves such a client without the result.
 function response(value: unknown) {
-  const serialized = JSON.stringify(value, null, 2);
-  const text = Buffer.byteLength(serialized) <= 4_096
-    ? serialized
-    : `Structured result (${Buffer.byteLength(serialized)} bytes) is available in structuredContent.`;
   return {
-    content: [{ type: "text" as const, text }],
+    content: [{ type: "text" as const, text: JSON.stringify(value) }],
     structuredContent: value as Record<string, unknown>
   };
 }

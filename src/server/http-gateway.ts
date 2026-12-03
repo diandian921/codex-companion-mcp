@@ -23,9 +23,9 @@ export function createHttpGateway(options: {
   getReadiness?: () => ReadinessState | undefined;
 }): Server {
   const route = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    const rejectedHost = hostRejection(req.headers.host);
-    if (rejectedHost) {
-      return reply(res, 403, { jsonrpc: "2.0", error: { code: -32000, message: rejectedHost }, id: null });
+    const rejected = hostRejection(req.headers.host) ?? originRejection(req.headers.origin);
+    if (rejected) {
+      return reply(res, 403, { jsonrpc: "2.0", error: { code: -32000, message: rejected }, id: null });
     }
     const pathname = routePath(req.url);
     if (pathname === "/healthz" && (req.method === "GET" || req.method === "HEAD")) return health(res);
@@ -139,6 +139,24 @@ function hostRejection(hostHeader: string | undefined): string | undefined {
     return `Invalid Host header: ${hostHeader}`;
   }
   return ALLOWED_HOSTS.includes(hostname) ? undefined : `Invalid Host: ${hostname}`;
+}
+
+/**
+ * Why the Origin header is not acceptable, or undefined when the request may proceed.
+ * Only browsers send Origin, and a page served from anywhere but this machine has no business
+ * calling the gateway; MCP clients send none and pass. The MCP specification requires the check.
+ * A local origin is a web page (http or https) on one of the hosts the gateway answers to.
+ */
+function originRejection(originHeader: string | undefined): string | undefined {
+  if (originHeader === undefined) return undefined;
+  let origin: URL;
+  try {
+    origin = new URL(originHeader);
+  } catch {
+    return "Invalid Origin";
+  }
+  const web = origin.protocol === "http:" || origin.protocol === "https:";
+  return web && ALLOWED_HOSTS.includes(origin.hostname) ? undefined : "Invalid Origin";
 }
 
 /**

@@ -20,10 +20,13 @@ export type ArtifactDescriptor = {
   sha256: string;
 };
 
+export type ArtifactEncoding = "base64" | "utf8";
+
 export type ArtifactChunk = ArtifactDescriptor & {
   offset: number;
   nextOffset: number;
   eof: boolean;
+  encoding: ArtifactEncoding;
   data: string;
 };
 
@@ -75,11 +78,18 @@ export class ArtifactStore {
     }
   }
 
-  read(artifactId: string, offset = 0, limit = 65_536): ArtifactChunk {
+  /**
+   * One chunk of the artifact. Offsets and `limit` count bytes in either encoding. A "utf8"
+   * chunk holds whole characters only: it stops before a character the byte range would cut
+   * in half, so consecutive chunks read from `nextOffset` concatenate to the exact text.
+   */
+  read(artifactId: string, offset = 0, limit = 65_536, encoding: ArtifactEncoding = "base64"): ArtifactChunk {
     const descriptor = this.#verify(artifactId);
     const file = this.#dataPathFor(artifactId);
     const start = Math.min(Math.max(offset, 0), descriptor.size);
-    const length = Math.max(0, Math.min(limit, descriptor.size - start));
+    // A text chunk must be able to hold one whole character (at most four bytes) to advance.
+    const wanted = encoding === "utf8" ? Math.max(limit, 4) : limit;
+    const length = Math.max(0, Math.min(wanted, descriptor.size - start));
     const buffer = Buffer.alloc(length);
     const handle = openSync(file, "r");
     let bytesRead = 0;
@@ -88,13 +98,24 @@ export class ArtifactStore {
     } finally {
       closeSync(handle);
     }
-    const nextOffset = start + bytesRead;
+    let bytes = buffer.subarray(0, bytesRead);
+    let chunkStart = start;
+    if (encoding === "utf8") {
+      // An offset chosen inside a character: begin at the next whole one and report where.
+      let inside = 0;
+      while (inside < bytes.byteLength && inside < 3 && (bytes[inside]! & 0xc0) === 0x80) inside += 1;
+      bytes = bytes.subarray(inside);
+      chunkStart += inside;
+      if (start + bytesRead < descriptor.size) bytes = bytes.subarray(0, completeUtf8Length(bytes));
+    }
+    const nextOffset = chunkStart + bytes.byteLength;
     return {
       ...descriptor,
-      offset: start,
+      offset: chunkStart,
       nextOffset,
       eof: nextOffset >= descriptor.size,
-      data: buffer.subarray(0, bytesRead).toString("base64")
+      encoding,
+      data: bytes.toString(encoding)
     };
   }
 
@@ -160,6 +181,17 @@ export class ArtifactStore {
   }
 }
 
+/** Length of the longest prefix of `bytes` that does not end inside a UTF-8 character. */
+function completeUtf8Length(bytes: Buffer): number {
+  // Step back over continuation bytes (10xxxxxx) to the lead byte of the last character.
+  let lead = bytes.byteLength - 1;
+  while (lead >= 0 && bytes.byteLength - lead <= 4 && (bytes[lead]! & 0xc0) === 0x80) lead -= 1;
+  if (lead < 0) return bytes.byteLength;
+  const first = bytes[lead]!;
+  const expected = first >= 0xf0 ? 4 : first >= 0xe0 ? 3 : first >= 0xc0 ? 2 : 1;
+  return bytes.byteLength - lead < expected ? lead : bytes.byteLength;
+}
+
 function validateId(id: string): string {
   if (!/^[0-9a-fA-F-]{1,64}$/.test(id)) throw new Error(`Invalid artifact id: ${id}`);
   return id;
@@ -176,6 +208,9 @@ function writePrivateFile(file: string, data: Buffer): void {
 }
 
 function fsyncDirectory(directory: string): void {
+  // Windows cannot flush a directory handle (fsync fails with EPERM) and has no equivalent
+  // call; the renames above are as durable there as the file system makes them.
+  if (process.platform === "win32") return;
   const handle = openSync(directory, "r");
   try {
     fsyncSync(handle);

@@ -15,7 +15,7 @@ import { createHash } from "node:crypto";
 import { unlink } from "node:fs/promises";
 import { rm } from "node:fs/promises";
 import { createReadStream, mkdirSync, writeFileSync } from "node:fs";
-import { ArtifactIntegrityError, type ArtifactStore } from "../artifacts/artifact-store.js";
+import { ArtifactIntegrityError, type ArtifactEncoding, type ArtifactStore } from "../artifacts/artifact-store.js";
 import { resolveRepositoryRoot } from "../policy/repository-root.js";
 import { CompanionError } from "../errors.js";
 import { workspaceFingerprint } from "../jobs/workspace-fingerprint.js";
@@ -372,17 +372,25 @@ export class CompanionService {
       result: {
         artifact,
         preview: serialized.slice(0, 4_000),
-        note: "Full result is available through the artifact tool in base64 chunks."
+        note:
+          "Full result: read it with the artifact tool (encoding \"utf8\" returns text chunks), " +
+          "or save it into the workspace with export_result and read the file."
       }
     };
   }
 
-  artifact(ownerClientId: string, artifactId: string, offset = 0, limit = 65_536) {
+  artifact(
+    ownerClientId: string,
+    artifactId: string,
+    offset = 0,
+    limit = 65_536,
+    encoding: ArtifactEncoding = "base64"
+  ) {
     const job = this.#owned(ownerClientId, artifactId);
     if (!this.#artifactStore) throw new Error("Artifact storage is not configured.");
     try {
       // Fast path: read the file written once by result(); do not re-serialize per chunk.
-      return this.#artifactStore.read(artifactId, offset, limit);
+      return this.#artifactStore.read(artifactId, offset, limit, encoding);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !(error instanceof ArtifactIntegrityError)) {
         throw error;
@@ -392,7 +400,7 @@ export class CompanionService {
       const serialized = serializeArtifactPayload(job);
       if (!serialized) throw new CompanionError("JOB_NOT_TERMINAL", "Job result has expired.");
       this.#artifactStore.put(job.jobId, serialized);
-      return this.#artifactStore.read(artifactId, offset, limit);
+      return this.#artifactStore.read(artifactId, offset, limit, encoding);
     }
   }
 
