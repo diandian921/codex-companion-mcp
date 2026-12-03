@@ -153,14 +153,15 @@ function resolveClientTokenOptions(options: ClientTokenOptions): ResolvedClientT
  * A client keeps the profile it was created with while it is enabled. While a token is being
  * rotated both the old and the new token are accepted, so a changed profile would already
  * apply to the old one; and a rotation that leaves the profile out would quietly change it.
- * A revoked client may be created again with another profile.
+ * Revoked, it keeps the profile too: the client id still owns its jobs, results and artifacts,
+ * which a client of another profile must not inherit.
  */
 function requireSameProfile(record: ClientTokenRecord | undefined, profile: ClientProfile): void {
   const current = record?.profile ?? "sandboxed";
-  if (record?.enabled && current !== profile) {
+  if (record && current !== profile) {
     throw new Error(
       `Client ${record.clientId} has profile ${current}; a client's profile cannot change. ` +
-        `Pass --profile=${current}, or revoke it and create a client with a new id.`
+        `Pass --profile=${current}, or create a client with a new id${record.enabled ? " and revoke this one" : ""}.`
     );
   }
 }

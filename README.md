@@ -328,7 +328,8 @@ node dist/cli/main.js token create my-laptop ~/.config/codex-companion/local-tok
 - 已有的 token 都是 `sandboxed`；`install` 签发的 `host-claude` 与 `cc` 也仍是 `sandboxed`。
   要让本机的 client 改用 `local`，另签一个 `local` token（如上例）。
 - 档位在 client 创建时定下，之后不能改：`rotate` 必须带同样的 `--profile`，否则被拒绝。要换
-  档位，先 `revoke`，再用新的 client id 另签。
+  档位，先 `revoke`，再用新的 client id 另签。撤销后的 client id 也只能以原档位重建：它名下的
+  作业、结果与 artifact 仍归这个 id 所有，换档位重建会把这些历史交给另一档位的 client。
 - `setup` 工具会报告当前 client 的档位与可用根。
 
 `host_transfer_path` 只能授予宿主可信 client。容器 client 必须先上传 owner-bound

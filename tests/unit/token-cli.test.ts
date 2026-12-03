@@ -232,8 +232,22 @@ test("a local client's token carries its profile, is not tied to roots, and stay
   const after = Object.fromEntries(store.listClients().map((record) => [record.clientId, record.profile]));
   assert.deepEqual(after, { cc: "sandboxed", mine: "local" });
 
-  // Revoked, the client id may be given out again with another profile.
+  // Revoked, the client id still owns its jobs, results and artifacts; given out again with
+  // another profile it would hand that history to a client of the other profile. Only the same
+  // profile may take it up again.
   revokeClientToken({ clientId: "cc", stateRoot });
-  generateClientToken({ clientId: "cc", stateRoot, tokenFile: path.join(root, "cc-local"), profile: "local", workspaceRoot: workspace });
-  assert.equal(store.listClients().find((record) => record.clientId === "cc")?.profile, "local");
+  assert.throws(
+    () => generateClientToken({ clientId: "cc", stateRoot, tokenFile: path.join(root, "cc-local"), profile: "local", workspaceRoot: workspace }),
+    /cannot change/
+  );
+  assert.throws(
+    () => ensureClientToken({ clientId: "cc", stateRoot, tokenFile: path.join(root, "cc-local"), allowedRoots: [], profile: "local" }),
+    /cannot change/
+  );
+  assert.equal(store.listClients().find((record) => record.clientId === "cc")?.profile, "sandboxed");
+  generateClientToken({ clientId: "cc", stateRoot, tokenFile: ccToken, allowedRoots: ["/workspace"] });
+  assert.deepEqual(
+    store.listClients().filter((record) => record.clientId === "cc").map((record) => [record.profile, record.enabled]),
+    [["sandboxed", true]]
+  );
 });
