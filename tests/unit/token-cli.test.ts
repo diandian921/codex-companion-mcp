@@ -251,3 +251,35 @@ test("a local client's token carries its profile, is not tied to roots, and stay
     [["sandboxed", true]]
   );
 });
+
+test("rotating a revoked client never makes its revoked token valid, not even between two writes", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-token-revoked-rotate-"));
+  removeAfterTests(root);
+  const tokenFile = path.join(root, "config", "token");
+  generateClientToken({ clientId: "cc", stateRoot: root, tokenFile });
+  const revoked = hashToken(readFileSync(tokenFile, "utf8").trim());
+  revokeClientToken({ clientId: "cc", stateRoot: root });
+
+  // Every record a rotation stores: a process stopped after any one of them leaves it behind,
+  // and the authenticator accepts both the token hash and a pending one.
+  const stored: Array<{ enabled: boolean; tokenHash: string; pendingTokenHash?: string }> = [];
+  const upsert = JobStore.prototype.upsertClient;
+  JobStore.prototype.upsertClient = function (record) {
+    stored.push(record);
+    return upsert.call(this, record);
+  };
+  t.after(() => { JobStore.prototype.upsertClient = upsert; });
+  generateClientToken({ clientId: "cc", stateRoot: root, tokenFile });
+  JobStore.prototype.upsertClient = upsert;
+
+  assert.ok(stored.length > 0);
+  assert.deepEqual(
+    stored.filter((record) => record.enabled && (record.tokenHash === revoked || record.pendingTokenHash === revoked)),
+    []
+  );
+  // Enabled again, with the new token.
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => store.close());
+  const authenticator = new TokenAuthenticator(store.listClients());
+  assert.equal(authenticator.authenticate(`Bearer ${readFileSync(tokenFile, "utf8").trim()}`)?.clientId, "cc");
+});
