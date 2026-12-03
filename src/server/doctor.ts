@@ -6,6 +6,7 @@ import type { CodexBackend } from "../backend/codex-backend.js";
 import { JobStore } from "../jobs/job-store.js";
 import { ReadinessGate } from "../backend/readiness-gate.js";
 import { parseDaemonConfig } from "./config.js";
+import { isMainModule } from "./main-module.js";
 
 export async function doctor(
   env: NodeJS.ProcessEnv = process.env,
@@ -45,7 +46,7 @@ export async function doctor(
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMainModule(import.meta.url)) {
   doctor().then((result) => {
     console.log(JSON.stringify(result, null, 2));
     if (!result.ready) process.exitCode = 1;

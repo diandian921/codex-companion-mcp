@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 
 export class WorkspacePolicyError extends Error {
@@ -34,6 +34,21 @@ export class WorkspacePolicy {
   }
 
   resolve(clientPath: string): string {
+    return this.locate(clientPath).hostPath;
+  }
+
+  /**
+   * One look at where `clientPath` is: `hostPath` is the canonical host location to act on,
+   * and `clientPath` is that same location written under the root the client addressed it by.
+   * Return the latter to clients: one that reaches the workspace through an alias must not be
+   * handed the host directory behind it.
+   */
+  locate(clientPath: string): { hostPath: string; clientPath: string } {
+    const { root, hostPath } = this.#match(clientPath);
+    return { hostPath, clientPath: path.join(root, path.relative(this.#canonicalHostRoot, hostPath)) };
+  }
+
+  #match(clientPath: string): { root: string; hostPath: string } {
     if (!path.isAbsolute(clientPath)) {
       throw new WorkspacePolicyError("PATH_OUTSIDE_ROOT", "Workspace path must be absolute.");
     }
@@ -49,22 +64,30 @@ export class WorkspacePolicy {
 
     const relative = path.relative(matchingRoot, normalized);
     const lexicalHostPath = path.resolve(this.#hostRoot, relative);
-    const canonicalHostPath = resolveThroughExistingParent(lexicalHostPath);
+    const canonicalHostPath = resolveThroughExistingParent(lexicalHostPath, clientPath);
     if (!isWithin(this.#canonicalHostRoot, canonicalHostPath)) {
       throw new WorkspacePolicyError(
         "SYMLINK_ESCAPE",
         `Path escapes the canonical workspace root through a symbolic link: ${clientPath}`
       );
     }
-    return canonicalHostPath;
+    return { root: matchingRoot, hostPath: canonicalHostPath };
   }
 }
 
-function resolveThroughExistingParent(candidate: string): string {
+function resolveThroughExistingParent(candidate: string, clientPath: string): string {
   let existing = candidate;
   const missingSegments: string[] = [];
 
   while (!existsSync(existing)) {
+    // A link whose target does not exist looks like a path that is merely not created yet, but
+    // a write to it follows the link and creates the target wherever the link points.
+    if (isSymbolicLink(existing)) {
+      throw new WorkspacePolicyError(
+        "SYMLINK_ESCAPE",
+        `Path goes through a symbolic link whose target does not exist: ${clientPath}`
+      );
+    }
     const parent = path.dirname(existing);
     if (parent === existing) {
       throw new WorkspacePolicyError(
@@ -77,6 +100,14 @@ function resolveThroughExistingParent(candidate: string): string {
   }
 
   return path.join(realpathSync.native(existing), ...missingSegments);
+}
+
+function isSymbolicLink(candidate: string): boolean {
+  try {
+    return lstatSync(candidate).isSymbolicLink();
+  } catch {
+    return false;
+  }
 }
 
 function isWithin(root: string, candidate: string): boolean {

@@ -223,6 +223,11 @@ owner-bound artifact，并支持损坏后从 TTL 内的 SQLite 真相重建。
 | `CODEX_COMPANION_SUPPORTED_CODEX_VERSION` | `0.144.1` | 逗号分隔的已验证版本集合 |
 | `CODEX_COMPANION_CODEX_VERSION_MODE` | `strict` | `strict` 或手工验证后的 `warn` |
 
+安装时 shell 中已设置的代理变量（`HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`、`NO_PROXY`
+及其小写形式）也会固化到 LaunchAgent，并只把这几个变量传给 Codex Worker。代理地址可能
+带账号密码，因此含代理变量的 plist 权限为 `600`；持有 client token 的客户端可以通过 Codex
+读到 Worker 的环境变量，不要对不可信客户端签发 token。
+
 `CODEX_COMPANION_URL` 只接受以下本地 HTTP `/mcp` 地址，避免 Bearer token 被误发到
 外部服务：
 

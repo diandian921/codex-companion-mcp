@@ -789,6 +789,21 @@ test("export_result writes an existing job result into the workspace without a r
   assert.equal(taskRuns, 1, "export must not re-run the job");
   // A path outside the client's allowed roots is rejected by the workspace policy.
   assert.throws(() => service.exportResult("owner", job.jobId, "/etc/evil.md"), /outside|allowed root/i);
+
+  // A client that addresses the workspace through an alias gets the written path back under
+  // that alias, never the host directory it maps to.
+  service.configureClient("container", ["/workspace"], 1);
+  const aliased = service.submitTask("container", { cwd: "/workspace", prompt: "investigate", readOnly: true });
+  await eventually(async () => service.status("container", aliased.jobId).status === "completed");
+  const exported = service.exportResult("container", aliased.jobId, "/workspace/out/aliased.md");
+  assert.equal(exported.path, path.join(path.resolve("/workspace"), "out", "aliased.md"));
+  assert.equal(readFileSync(path.join(root, "out", "aliased.md"), "utf8"), "# Report\nfindings");
+  // A failed write (here: the destination is a directory) is reported under the alias as well.
+  assert.throws(
+    () => service.exportResult("container", aliased.jobId, "/workspace/out"),
+    (error: Error) =>
+      error.message.includes(path.join(path.resolve("/workspace"), "out")) && !error.message.includes(root)
+  );
 });
 
 test("a job that dies mid-turn still surfaces its last full message as partialResult", async (t) => {

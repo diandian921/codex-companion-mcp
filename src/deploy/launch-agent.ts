@@ -1,3 +1,6 @@
+import { randomBytes } from "node:crypto";
+import { chmodSync, renameSync, rmSync, writeFileSync } from "node:fs";
+
 export type LaunchAgentOptions = {
   label: string;
   nodeBin: string;
@@ -14,6 +17,9 @@ export type LaunchAgentOptions = {
   supportedCodexVersion: string;
   versionMode: "strict" | "warn";
   path: string;
+  // Proxy settings of the installing shell, by variable name. launchd starts the daemon with
+  // none of that shell's environment, so they are persisted with the rest of its settings.
+  proxyEnv: Record<string, string>;
 };
 
 export function renderLaunchAgent(options: LaunchAgentOptions): string {
@@ -44,7 +50,9 @@ export function renderLaunchAgent(options: LaunchAgentOptions): string {
     <key>CODEX_COMPANION_STATUS_MAX_WAIT_MS</key><string>${options.statusMaxWaitMs}</string>
     <key>CODEX_COMPANION_RETENTION_INTERVAL_MS</key><string>${options.retentionIntervalMs}</string>
     <key>CODEX_COMPANION_SUPPORTED_CODEX_VERSION</key><string>${xml(options.supportedCodexVersion)}</string>
-    <key>CODEX_COMPANION_CODEX_VERSION_MODE</key><string>${options.versionMode}</string>
+    <key>CODEX_COMPANION_CODEX_VERSION_MODE</key><string>${options.versionMode}</string>${Object.entries(options.proxyEnv)
+      .map(([name, value]) => `\n    <key>${xml(name)}</key><string>${xml(value)}</string>`)
+      .join("")}
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
@@ -63,4 +71,23 @@ function xml(value: string): string {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&apos;");
+}
+
+/**
+ * Put `content` at `file` with `mode`, replacing what is there. A file's mode is set when it is
+ * created, so the content goes into a new file beside it, created with `mode`, which then takes
+ * the old file's place: a LaunchAgent that holds proxy credentials is never readable by others,
+ * not even while it is being written over a readable one.
+ */
+export function writeLaunchAgent(file: string, content: string, mode: number): void {
+  const temporary = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    writeFileSync(temporary, content, { mode, flag: "wx" });
+    // The process umask may have taken bits off a wider mode.
+    chmodSync(temporary, mode);
+    renameSync(temporary, file);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
 }

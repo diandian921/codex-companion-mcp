@@ -95,7 +95,14 @@ export function createWorkerExecutor(options: {
     });
 }
 
+// Codex reaches its API from the worker; without the daemon's proxy settings it cannot connect
+// on a network that requires one. Tools read either spelling.
+export const PROXY_ENV_NAMES = [
+  "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY",
+  "https_proxy", "http_proxy", "all_proxy", "no_proxy"
+] as const;
+
 function minimalWorkerEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const allowed = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "NODE_EXTRA_CA_CERTS"];
+  const allowed = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "NODE_EXTRA_CA_CERTS", ...PROXY_ENV_NAMES];
   return Object.fromEntries(allowed.flatMap((key) => (env[key] ? [[key, env[key]]] : [])));
 }

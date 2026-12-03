@@ -52,6 +52,20 @@ test("rejects a symlink that escapes the canonical host root", (t) => {
   assert.throws(() => policy.resolve("/workspace/escape/secret.txt"), { code: "SYMLINK_ESCAPE" });
 });
 
+test("rejects a path through a link whose target does not exist yet", (t) => {
+  const temp = mkdtempSync(path.join(tmpdir(), "codex-companion-path-"));
+  const hostRoot = path.join(temp, "workspace");
+  mkdirSync(hostRoot);
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  // A write to such a path would follow the link and create its target outside the root.
+  // (A junction needs no privilege on Windows; elsewhere this is a plain symlink.)
+  symlinkSync(path.join(temp, "outside-not-created"), path.join(hostRoot, "report.md"), "junction");
+
+  const policy = new WorkspacePolicy({ hostRoot, clientRoots: ["/workspace"] });
+  assert.throws(() => policy.resolve("/workspace/report.md"), { code: "SYMLINK_ESCAPE" });
+  assert.throws(() => policy.resolve("/workspace/report.md/nested.txt"), { code: "SYMLINK_ESCAPE" });
+});
+
 test("allows a not-yet-created path below a canonical in-root parent", (t) => {
   const temp = mkdtempSync(path.join(tmpdir(), "codex-companion-path-"));
   const hostRoot = path.join(temp, "workspace");

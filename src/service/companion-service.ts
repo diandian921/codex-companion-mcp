@@ -279,10 +279,18 @@ export class CompanionService {
     if (text === undefined) {
       throw new CompanionError("JOB_NOT_TERMINAL", "This job has no result or partial text to export yet.");
     }
-    const target = this.#resolveClientPath(ownerClientId, destinationPath);
-    mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, text, { mode: 0o644 });
-    return { path: target, bytes: Buffer.byteLength(text) };
+    const { hostPath: target, clientPath } = this.#locateClientPath(ownerClientId, destinationPath);
+    try {
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, text, { mode: 0o644 });
+    } catch (error) {
+      // File-system errors name the host path; report the failure in the client's namespace.
+      const reason = (error as NodeJS.ErrnoException).code ?? "write failed";
+      throw new CompanionError("INTERNAL_ERROR", `Could not write the result to ${clientPath}: ${reason}`, {
+        cause: error
+      });
+    }
+    return { path: clientPath, bytes: Buffer.byteLength(text) };
   }
 
   // Recovery-only discovery for clients that lost the jobId (e.g. a disconnect before the
@@ -433,14 +441,19 @@ export class CompanionService {
   }
 
   #resolveClientPath(clientId: string, requested: string): string {
+    return this.#locateClientPath(clientId, requested).hostPath;
+  }
+
+  #locateClientPath(clientId: string, requested: string): { hostPath: string; clientPath: string } {
     const roots = this.#clientRoots.get(clientId);
-    const candidate = this.#policy.resolve(requested);
+    const located = this.#policy.locate(requested);
+    const candidate = located.hostPath;
     if (roots) {
       if (!roots.some((root) => candidate === root || candidate.startsWith(`${root}${path.sep}`))) {
         throw new CompanionError("PATH_OUTSIDE_ROOT", "Requested path is outside this client's allowed roots.");
       }
     }
-    return candidate;
+    return located;
   }
 
   #owned(ownerClientId: string, jobId: string): JobRecord {

@@ -286,6 +286,51 @@ test("worker IPC delivers a multi-megabyte result intact instead of dropping it 
   assert.equal(result?.finalMessage?.length, bytes);
 });
 
+test("worker environment forwards proxy settings but no other daemon variable", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-worker-env-"));
+  const store = new JobStore(path.join(root, "jobs.sqlite3"));
+  t.after(() => {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const proxy = {
+    HTTPS_PROXY: "http://proxy.invalid:3128",
+    HTTP_PROXY: "http://proxy.invalid:3128",
+    ALL_PROXY: "socks5://proxy.invalid:1080",
+    NO_PROXY: "localhost,127.0.0.1"
+  };
+  // Tools read either spelling. Windows environment names are case-insensitive, so the
+  // lower-case names are a separate case only elsewhere.
+  if (process.platform !== "win32") {
+    Object.assign(proxy, {
+      https_proxy: "http://lower.invalid:3128",
+      http_proxy: "http://lower.invalid:3128",
+      all_proxy: "socks5://lower.invalid:1080",
+      no_proxy: "lower.invalid"
+    });
+  }
+  const applied = { ...proxy, COMPANION_TEST_SECRET: "must-not-reach-the-worker" };
+  const previous = Object.fromEntries(Object.keys(applied).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, applied);
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const scheduler = new JobScheduler(store, createWorkerExecutor({
+    workerEntry: path.join(process.cwd(), "tests/fixtures/env-echo-worker.mjs"),
+    backend: {
+      projectRoot: process.cwd(), probeCwd: root, hostCodexHome: root,
+      runtimeCodexHome: path.join(root, "runtime"), runtimeHome: path.join(root, "home")
+    }
+  }));
+  const job = store.create({ ownerClientId: "a", tool: "task", repoRoot: root });
+  scheduler.enqueue(job.jobId);
+  await eventually(() => store.get(job.jobId)?.status === "completed", 10_000);
+  assert.deepEqual((store.get(job.jobId)?.result as { env?: unknown } | undefined)?.env, proxy);
+});
+
 test("scheduler reports backend execution failures so readiness can be invalidated", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-readiness-invalidate-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

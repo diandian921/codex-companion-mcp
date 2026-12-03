@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -26,4 +27,52 @@ test("a synchronous daemon initialization failure releases the state lock", (t) 
   }));
 
   assert.equal(existsSync(path.join(stateRoot, "daemon.lock")), false);
+});
+
+test("server entry points run when launched through a linked path that contains a space", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion entry "));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // A directory junction needs no privilege on Windows; elsewhere this is a plain symlink.
+  const linked = path.join(root, "linked server");
+  symlinkSync(path.join(process.cwd(), "src", "server"), linked, "junction");
+  const env = {
+    HOME: root,
+    PATH: path.join(root, "no-binaries"),
+    CODEX_COMPANION_PROJECT_ROOT: root,
+    CODEX_COMPANION_STATE_ROOT: path.join(root, "state"),
+    CODEX_COMPANION_WORKSPACE: root,
+    CODEX_COMPANION_PUBLIC_ROOTS: `/workspace,${root}`,
+    CODEX_COMPANION_PORT: "0"
+  };
+  const launch = (entry: string, until?: RegExp) =>
+    new Promise<{ stdout: string; stderr: string; code: number | null }>((resolve) => {
+      const child = spawn(process.execPath, ["--import", "tsx", path.join(linked, entry)], {
+        env,
+        stdio: ["ignore", "pipe", "pipe"]
+      });
+      let stdout = "";
+      let stderr = "";
+      const timer = setTimeout(() => child.kill(), 30_000);
+      child.stdout.on("data", (chunk) => { stdout += chunk; });
+      child.stderr.on("data", (chunk) => {
+        stderr += chunk;
+        if (until?.test(stderr)) child.kill();
+      });
+      // "close" rather than "exit": the output streams may still hold data when the process exits.
+      child.once("close", (code) => {
+        clearTimeout(timer);
+        resolve({ stdout, stderr, code });
+      });
+    });
+
+  const daemon = await launch("main.ts", /listening on http:\/\/127\.0\.0\.1:\d+\/mcp/);
+  assert.match(daemon.stderr, /listening on http:\/\/127\.0\.0\.1:\d+\/mcp/);
+
+  const report = await launch("doctor.ts");
+  assert.equal((JSON.parse(report.stdout) as { buildPresent?: boolean }).buildPresent, false);
+  assert.equal(report.code, 1);
+
+  const tokenUsage = await launch("token-cli.ts");
+  assert.match(tokenUsage.stderr, /Usage: token-cli <client-id>/);
+  assert.equal(tokenUsage.code, 1);
 });
