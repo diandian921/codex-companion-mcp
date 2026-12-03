@@ -4,9 +4,8 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+
 import { startDaemon } from "../../src/server/main.js";
 import { generateClientToken } from "../../src/server/token-cli.js";
 
@@ -31,7 +30,7 @@ test("real App Server imports an uploaded Claude transcript", {
   const token = readFileSync(tokenFile, "utf8").trim();
   const url = new URL(`http://127.0.0.1:${port}/mcp`);
   const client = new Client({ name: "transfer-e2e", version: "1.0.0" });
-  await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { Authorization: `Bearer ${token}` } } }) as unknown as Transport);
+  await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
   t.after(() => client.close());
   const transcript = process.env.REAL_CLAUDE_TRANSCRIPT
     ? readFileSync(process.env.REAL_CLAUDE_TRANSCRIPT, "utf8")
