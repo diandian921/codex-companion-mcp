@@ -29,7 +29,16 @@ process.once("disconnect", () => {
 });
 process.once("message", (raw) => {
   if (raw.type === "run") void run(raw);
+  if (raw.type === "probe") void probe(raw);
 });
+async function probe(message) {
+  const backend = new AppServerBackend(message.backend);
+  const result = await backend.probe(message.codexHome ? { codexHome: message.codexHome } : {});
+  finishing = true;
+  if (disconnectKillTimer) clearTimeout(disconnectKillTimer);
+  await sendFinal({ type: "probe", probe: result });
+  if (process.connected) process.disconnect();
+}
 function sendFinal(message) {
   return new Promise((resolve) => {
     if (!process.send || !process.connected) return resolve();

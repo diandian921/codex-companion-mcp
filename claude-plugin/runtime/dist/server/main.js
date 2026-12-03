@@ -25,8 +25,10 @@ import {
   boolean,
   config,
   createWorkerExecutor,
+  createWorkerProbe,
   discriminatedUnion,
   email,
+  ensureClientToken,
   intersection,
   iso_exports,
   joinValues,
@@ -47,7 +49,7 @@ import {
   union,
   unknown,
   url
-} from "../chunks/chunk-MI5CEXV4.js";
+} from "../chunks/chunk-FLKBHQUR.js";
 import {
   AppServerBackend,
   CompanionError,
@@ -58,6 +60,7 @@ import {
 } from "../chunks/chunk-FKBSBFF5.js";
 
 // src/server/main.ts
+import { createHmac } from "node:crypto";
 import path9 from "node:path";
 
 // node_modules/@modelcontextprotocol/server/dist/chunk-vYduTEsO.mjs
@@ -20311,13 +20314,15 @@ function createHttpGateway(options) {
       return reply(res, 403, { jsonrpc: "2.0", error: { code: -32e3, message: rejected }, id: null });
     }
     const pathname = routePath(req.url);
-    if (pathname === "/healthz" && (req.method === "GET" || req.method === "HEAD")) return health(res);
+    if (pathname === "/healthz" && (req.method === "GET" || req.method === "HEAD")) return health(req, res);
     if (pathname === "/mcp" && req.method === "POST") return mcp(req, res);
     if (pathname === "/mcp") return reply(res, 405, { error: "method_not_allowed" });
     if (pathname === "/uploads" && req.method === "POST") return upload(req, res);
     return reply(res, 404, { error: "not_found" });
   };
-  const health = (res) => {
+  const health = (req, res) => {
+    const nonce = new URL(req.url ?? "/", "http://gateway.invalid").searchParams.get("proof");
+    const proof = nonce && /^[0-9a-f]{32,128}$/.test(nonce) ? options.proveIdentity?.(nonce) : void 0;
     const readiness = options.getReadiness?.();
     const ok = options.getReadiness ? readiness?.ready === true : true;
     const publicReadiness = readiness ? {
@@ -20331,7 +20336,7 @@ function createHttpGateway(options) {
       ...readiness.compatibilityWarning ? { compatibilityWarning: readiness.compatibilityWarning } : {},
       backend: readiness.backend
     } : { ready: false };
-    reply(res, ok ? 200 : 503, { ok, readiness: publicReadiness });
+    reply(res, ok ? 200 : 503, { ok, readiness: publicReadiness, ...proof ? { proof } : {} });
   };
   const mcp = async (req, res) => {
     const client = options.authenticator.authenticate(req.headers.authorization);
@@ -20577,7 +20582,7 @@ function isMainModule(moduleUrl) {
 }
 
 // src/server/main.ts
-function startDaemon(env = process.env) {
+function startDaemon(env = process.env, options = {}) {
   const config2 = parseDaemonConfig(env);
   const { projectRoot, stateRoot, hostRoot, publicRoots } = config2;
   const daemonLock = DaemonLock.acquire(stateRoot);
@@ -20591,11 +20596,33 @@ function startDaemon(env = process.env) {
       runtimeCodexHome: path9.join(stateRoot, "codex-home"),
       runtimeHome: path9.join(stateRoot, "runtime-home")
     });
+    const workerEntry = path9.join(projectRoot, "dist", "jobs", "worker-main.js");
+    const workerBackend = {
+      projectRoot,
+      probeCwd: hostRoot,
+      hostCodexHome: config2.hostCodexHome,
+      runtimeCodexHome: path9.join(stateRoot, "codex-home"),
+      runtimeHome: path9.join(stateRoot, "runtime-home")
+    };
+    const probes = createWorkerProbe({ workerEntry, backend: workerBackend, env });
+    cleanupOnFailure.push(() => probes.close());
     const readiness = new ReadinessGate(
-      backend,
+      { probe: () => probes.probe() },
       config2.supportedCodexVersion,
       { mode: config2.versionMode }
     );
+    if (config2.localTokenFile) {
+      ensureClientToken({
+        clientId: "local",
+        stateRoot,
+        tokenFile: config2.localTokenFile,
+        profile: "local",
+        capabilities: ["review", "write", "transfer", "host_transfer_path"],
+        allowedRoots: [],
+        maxActiveJobs: 2,
+        workspaceRoot: hostRoot
+      });
+    }
     const store = new JobStore(path9.join(stateRoot, "jobs.sqlite3"), {
       resultTtlMs: config2.resultTtlMs
     });
@@ -20635,17 +20662,7 @@ function startDaemon(env = process.env) {
           hostReadiness?.invalidate();
         }
       },
-      executor: createWorkerExecutor({
-        workerEntry: path9.join(projectRoot, "dist", "jobs", "worker-main.js"),
-        killGraceMs: config2.cancelGraceMs,
-        backend: {
-          projectRoot,
-          probeCwd: hostRoot,
-          hostCodexHome: config2.hostCodexHome,
-          runtimeCodexHome: path9.join(stateRoot, "codex-home"),
-          runtimeHome: path9.join(stateRoot, "runtime-home")
-        }
-      })
+      executor: createWorkerExecutor({ workerEntry, killGraceMs: config2.cancelGraceMs, backend: workerBackend })
     });
     const skills = loadSkills(path9.join(projectRoot, "skills"), { strict: true }).catch((error2) => {
       console.error(`Skills are not offered: ${logLine(error2)}`);
@@ -20653,7 +20670,7 @@ function startDaemon(env = process.env) {
     });
     let hostReadiness;
     const readinessFor = (profile) => profile === "local" ? hostReadiness ??= new ReadinessGate(
-      { probe: () => backend.probe({ codexHome: "host" }) },
+      { probe: () => probes.probe("host") },
       config2.supportedCodexVersion,
       { mode: config2.versionMode }
     ) : readiness;
@@ -20661,6 +20678,14 @@ function startDaemon(env = process.env) {
       authenticator: new TokenAuthenticator(() => store.listClients()),
       uploadStore,
       getReadiness: () => readiness.snapshot(),
+      // A daemon that issues the host user's token proves it holds it: an HMAC of the caller's
+      // nonce keyed with the token's hash, which the caller can compute from its token file.
+      ...config2.localTokenFile ? {
+        proveIdentity: (nonce) => {
+          const local = store.listClients().find((record2) => record2.clientId === "local" && record2.enabled);
+          return local ? createHmac("sha256", local.tokenHash).update(nonce).digest("hex") : void 0;
+        }
+      } : {},
       createServer: async (client) => {
         const catalog = await skills;
         const profile = client.profile ?? "sandboxed";
@@ -20679,6 +20704,17 @@ function startDaemon(env = process.env) {
       }
     });
     const { host, port } = config2;
+    let openRequests = 0;
+    let lastActivity = Date.now();
+    app.on("request", (req, res) => {
+      if (req.url?.startsWith("/healthz")) return;
+      openRequests += 1;
+      lastActivity = Date.now();
+      res.once("close", () => {
+        openRequests -= 1;
+        lastActivity = Date.now();
+      });
+    });
     const listener = app.listen(port, host, () => {
       service.start();
       console.error(`codex-companion-mcp listening on http://${host}:${port}/mcp`);
@@ -20686,13 +20722,36 @@ function startDaemon(env = process.env) {
     cleanupOnFailure.push(() => listener.close());
     retention.start();
     cleanupOnFailure.length = 0;
-    let closed = false;
-    const close = async () => {
-      if (closed) return;
-      closed = true;
+    let idleTimer;
+    if (config2.idleExitMs !== void 0) {
+      const idleExitMs = config2.idleExitMs;
+      idleTimer = setInterval(() => {
+        let busy;
+        try {
+          busy = openRequests > 0 || store.listQueued().length > 0 || store.listRunning().length > 0;
+        } catch (error2) {
+          console.error(`codex-companion-mcp idle check failed: ${error2 instanceof Error ? error2.message : String(error2)}`);
+          return;
+        }
+        if (busy) lastActivity = Date.now();
+        else if (Date.now() - lastActivity >= idleExitMs) {
+          console.error(`codex-companion-mcp idle for ${idleExitMs} ms; exiting`);
+          void close().then(() => true, (error2) => {
+            console.error(`codex-companion-mcp cleanup failed: ${error2 instanceof Error ? error2.message : String(error2)}`);
+            return false;
+          }).then((closedCleanly) => options.onIdleExit?.(closedCleanly));
+        }
+      }, Math.max(50, Math.min(3e4, Math.floor(idleExitMs / 4))));
+      idleTimer.unref();
+    }
+    let closing;
+    const close = () => closing ??= closeOnce();
+    const closeOnce = async () => {
+      if (idleTimer) clearInterval(idleTimer);
       const failures = [];
       try {
         try {
+          probes.close();
           await retention.stop();
         } catch (error2) {
           failures.push(error2);
@@ -20743,9 +20802,9 @@ function startDaemon(env = process.env) {
   }
 }
 if (isMainModule(import.meta.url)) {
-  const daemon = startDaemon();
+  const daemon = startDaemon(process.env, { onIdleExit: (closedCleanly) => process.exit(closedCleanly ? 0 : 1) });
   for (const signal of ["SIGINT", "SIGTERM"]) {
-    process.once(signal, () => void daemon.close().finally(() => process.exit(0)));
+    process.once(signal, () => void daemon.close().then(() => process.exit(0), () => process.exit(1)));
   }
 }
 export {
