@@ -127,9 +127,9 @@ test("task and status skills fetch a terminal Job result before reporting it", (
 
 test("plugin connector reads a token file and never prints the token", () => {
   // The connector finds its token through the module shared by the plugin's scripts.
-  const [connector, gatewayClient] = ["connector.mjs", "gateway-client.mjs"].map((file) =>
-    readFileSync(path.join(process.cwd(), "claude-plugin", "scripts", file), "utf8")
-  );
+  const script = (file: string) => readFileSync(path.join(process.cwd(), "claude-plugin", "scripts", file), "utf8");
+  const connector = script("connector.mjs");
+  const gatewayClient = script("gateway-client.mjs");
   assert.match(connector, /from "\.\/gateway-client\.mjs"/);
   assert.match(gatewayClient, /CODEX_COMPANION_TOKEN_FILE/);
   for (const content of [connector, gatewayClient]) {
