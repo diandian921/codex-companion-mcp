@@ -1,13 +1,45 @@
 import { addAbortListener } from "node:events";
 
-import type { BackendProbe, CodexBackend } from "./codex-backend.js";
+import type { BackendContract, BackendProbe, CodexBackend, CodexOperation } from "./codex-backend.js";
 import { CompanionError } from "../errors.js";
 
+// How much an operator holds Codex to the versions this gateway was validated with. Whatever the
+// mode, Codex must also keep the contract the probe checks; see `contractProblem`.
 export const compatibilityModes = ["strict", "review-warn", "warn"] as const;
 export type CompatibilityMode = (typeof compatibilityModes)[number];
 
-export function allowsUnvalidatedVersion(mode: CompatibilityMode, operation: "review" | "full"): boolean {
+export function allowsUnvalidatedVersion(mode: CompatibilityMode, operation: CodexOperation): boolean {
   return mode === "warn" || (mode === "review-warn" && operation === "review");
+}
+
+/**
+ * Why Codex cannot run `operation` whatever its version, or undefined when nothing it reported
+ * stands in the way. A Codex that lacks a method an operation calls would fail it part-way, and
+ * one that keeps downstream MCP servers or plugins switched on in the isolated home would give
+ * every job there what it must not have. Parts Codex could not report do not stop anything.
+ */
+export function contractProblem(contract: BackendContract | undefined, operation: CodexOperation): string | undefined {
+  if (contract?.enabledDownstream?.length) {
+    return (
+      `The isolated Codex home still has ${contract.enabledDownstream.join(", ")} switched on, ` +
+      "which its jobs must not load; Codex did not apply the settings that switch them off. " +
+      "Remove them from the isolated home's config.toml."
+    );
+  }
+  const missing = contract?.missingMethods?.[operation] ?? [];
+  if (missing.length > 0) return `This Codex lacks app-server methods the gateway calls: ${missing.join(", ")}.`;
+  return undefined;
+}
+
+/** What an operator should know about the contract check that stops nothing by itself. */
+function contractNotes(contract: BackendContract | undefined): string[] {
+  const notes: string[] = [];
+  const fullOnly = contract?.missingMethods?.full.filter((method) => !contract.missingMethods?.review.includes(method));
+  if (fullOnly?.length && !contract?.missingMethods?.review.length) {
+    notes.push(`Only native read-only review can start: this Codex lacks ${fullOnly.join(", ")}.`);
+  }
+  if (contract?.unchecked?.length) notes.push(`Not checked: ${contract.unchecked.join(" ")}`);
+  return notes;
 }
 
 export type ReadinessState = BackendProbe & {
@@ -61,23 +93,30 @@ export class ReadinessGate {
     const pending = this.#backend.probe().then((probe) => {
       const compatible = this.#supportedVersions.includes(probe.codexVersion);
       const reviewAllowed = compatible || allowsUnvalidatedVersion(this.#mode, "review");
+      const blocked = contractProblem(probe.contract, "review");
+      const warnings = [
+        ...(!compatible && reviewAllowed
+          ? [
+              `Codex ${probe.codexVersion} is not in the validated set ` +
+                `(${this.#supportedVersions.join(", ")}).` +
+                (this.#mode === "review-warn"
+                  ? " Only native read-only review can start Codex on this version."
+                  : blocked
+                    ? ""
+                    : ' The daemon is serving anyway because compatibility mode is "warn".')
+            ]
+          : []),
+        ...(blocked ? [blocked] : []),
+        ...contractNotes(probe.contract)
+      ];
       const state: ReadinessState = {
         ...probe,
         compatible,
         supportedVersion: this.#supportedVersions.join(", "),
         supportedVersions: [...this.#supportedVersions],
         mode: this.#mode,
-        ready: probe.available && probe.authenticated && reviewAllowed,
-        ...(!compatible && reviewAllowed
-          ? {
-              compatibilityWarning:
-                `Codex ${probe.codexVersion} is not in the validated set ` +
-                `(${this.#supportedVersions.join(", ")}). ` +
-                (this.#mode === "review-warn"
-                  ? "Only native read-only review can start Codex on this version."
-                  : 'The daemon is serving anyway because compatibility mode is "warn".')
-            }
-          : {})
+        ready: probe.available && probe.authenticated && reviewAllowed && !blocked,
+        ...(warnings.length > 0 ? { compatibilityWarning: warnings.join(" ") } : {})
       };
       this.#state = state;
       this.#updatedAt = this.#now();
@@ -101,7 +140,7 @@ export class ReadinessGate {
     this.#updatedAt = Number.NEGATIVE_INFINITY;
   }
 
-  async requireReady(operation: "review" | "full" = "full", signal?: AbortSignal): Promise<ReadinessState> {
+  async requireReady(operation: CodexOperation = "full", signal?: AbortSignal): Promise<ReadinessState> {
     signal?.throwIfAborted();
     const pending = this.probe();
     const state = signal ? await waitWithAbort(pending, signal) : await pending;
@@ -113,6 +152,8 @@ export class ReadinessGate {
           `Set CODEX_COMPANION_CODEX_VERSION_MODE=warn to serve anyway after validating manually.`
       );
     }
+    const problem = contractProblem(state.contract, operation);
+    if (problem) throw new CompanionError("CODEX_INCOMPATIBLE", `Codex ${state.codexVersion}: ${problem}`);
     if (!state.authenticated) throw new CompanionError("CODEX_UNAUTHENTICATED", "Host Codex is not authenticated.");
     return state;
   }

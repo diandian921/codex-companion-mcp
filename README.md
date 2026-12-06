@@ -80,7 +80,8 @@ task/review → jobId → status（阻塞并推送进度）→ result → 汇报
 - macOS。
 - Node.js 22.13+（使用内置的 `node:sqlite`，不再需要编译原生模块）和 npm。
 - 宿主已经安装并登录 `codex`。
-- 当前默认严格验证 Codex CLI `0.144.1`。
+- Codex CLI 不要求特定版本：daemon 每次检查就绪时直接向 Codex 确认它提供网关要用的东西
+  （见“Codex 兼容性”）。已用真实 E2E 验证过的版本是 `0.144.1`。
 - 如需容器访问，容器必须能通过 `host.docker.internal` 访问宿主，并把宿主工作区挂载到
   `/workspace` 或其他明确的绝对路径。
 - 容器内已安装 Claude Code；下面示例的容器名为 `cc`，用户 HOME 为
@@ -271,7 +272,7 @@ owner-bound artifact，并支持损坏后从 TTL 内的 SQLite 真相重建。`a
 | `CODEX_COMPANION_STATUS_MAX_WAIT_MS` | `120000` | 单次 status 最长等待 |
 | `CODEX_COMPANION_RETENTION_INTERVAL_MS` | `3600000` | 清理任务周期 |
 | `CODEX_COMPANION_SUPPORTED_CODEX_VERSION` | `0.144.1` | 逗号分隔的已验证版本集合 |
-| `CODEX_COMPANION_CODEX_VERSION_MODE` | `warn` | `warn` 对未验证版本只提示；`strict` 阻止所有操作；`review-warn` 只允许原生只读评审 |
+| `CODEX_COMPANION_CODEX_VERSION_MODE` | `warn` | 对已验证集合之外的版本：`warn` 只提示；`strict` 阻止所有操作；`review-warn` 只允许原生只读评审。无论哪种模式，Codex 都要通过契约检查 |
 
 安装时 shell 中已设置的代理变量（`HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`、`NO_PROXY`
 及其小写形式）也会固化到 LaunchAgent，并只把这几个变量传给 Codex Worker。代理地址可能
@@ -311,6 +312,20 @@ Stop Hook 已随插件安装，但默认关闭，不会发起 MCP 或 Codex 请�
 `SIGKILL` 不会永久抑制后续 gate。daemon 或 Codex 不可用时，Hook 提示后 fail-open。
 
 建议先完成真实 `task/resume/status/result/cancel` E2E，再启用此功能。
+
+## Codex 兼容性
+
+daemon 不按版本号判断 Codex 能否使用，而是在每次检查就绪时直接问 Codex：
+
+- **app-server 方法**：用 `codex app-server generate-json-schema` 读出 Codex 提供的方法，核对
+  vendored 客户端要调用的那些。缺 review 所需的方法时任何操作都不启动；只缺 task、resume、
+  transfer 所需的方法时只允许 review。
+- **下游隔离**（仅隔离 Codex 主目录）：按作业的方式启动 App Server，用 `config/read` 确认没有
+  仍启用的 MCP server 或插件。有则拒绝为 `sandboxed` client 启动 Codex。
+
+这两项在任何兼容模式下都生效。Codex 无法回答其中某项时（例如去掉了生成 schema 的子命令），
+该项记为“未检查”并在 `setup`、`doctor` 中提示，不阻止操作。已验证版本集合和
+`CODEX_COMPANION_CODEX_VERSION_MODE` 仍可用于锁定版本，见“Daemon 配置”。
 
 ## 运维与 token 管理
 
@@ -402,7 +417,7 @@ docker exec cc /home/claude/.npm-global/bin/claude plugin install codex-mcp@code
 最后新开 Claude Code 会话。可以用以下方式确认新增文件确实进入缓存：
 
 ```bash
-docker exec cc test -f /home/claude/.claude/plugins/cache/codex-companion-local/codex-mcp/0.1.5/scripts/local-gateway-url.mjs
+docker exec cc test -f /home/claude/.claude/plugins/cache/codex-companion-local/codex-mcp/0.1.6/scripts/local-gateway-url.mjs
 ```
 
 依赖或 vendored runtime 升级还必须运行：
@@ -465,9 +480,22 @@ docker exec cc node -e 'fetch("http://host.docker.internal:47831/healthz").then(
 
 ### `Codex ... is not in the validated set`
 
-当前 Codex CLI 不在严格验证集合中。先运行完整自动化和真实 E2E，再把版本加入
-`CODEX_COMPANION_SUPPORTED_CODEX_VERSION`。默认 `warn` 不因版本阻止操作；需要限制时，
-显式选择 `strict` 或 `review-warn`。三种模式都要求 Codex 可用且已登录，不改变 client 权限。
+当前 Codex CLI 不在已验证集合中，只是提示。默认 `warn` 下，只要 Codex 通过契约检查（见“Codex
+兼容性”）就照常工作。要把新版本加入 `CODEX_COMPANION_SUPPORTED_CODEX_VERSION`，先运行完整
+自动化和真实 E2E。需要锁定版本时，显式选择 `strict` 或 `review-warn`。三种模式都要求 Codex
+可用、已登录且通过契约检查，不改变 client 权限。
+
+### `This Codex lacks app-server methods the gateway calls`
+
+安装的 Codex 不提供网关调用的某些 app-server 方法，相关操作会在中途失败，所以 daemon 不启动
+它们。只缺 transfer、task 所用的方法时，review 仍可用。换一个提供这些方法的 Codex 版本。
+
+### `The isolated Codex home still has ... switched on`
+
+隔离 Codex 主目录（`~/.codex-companion/codex-home`）的 `config.toml` 里配置了 MCP server 或
+插件，而 Codex 没有执行把它们关掉的启动设置（Codex 0.172.0 上 `-c mcp_servers={}` 不会清掉已
+配置的 server）。`sandboxed` client 的作业不能加载它们，所以 daemon 不再为这些 client 启动
+Codex。从该 `config.toml` 中删除这些条目即可；宿主自己的 `~/.codex` 不受这条规则约束。
 
 ### marketplace 路径不存在
 

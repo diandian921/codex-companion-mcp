@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import type {
+  BackendContract,
   BackendProbe,
   BackendProgress,
   BackendReviewRequest,
@@ -13,7 +15,8 @@ import type {
   BackendTransferRequest,
   BackendTransferResult,
   CodexHome,
-  CodexBackend
+  CodexBackend,
+  CodexOperation
 } from "../codex-backend.js";
 import { ensureIsolatedCodexHome } from "./isolated-codex-home.js";
 import { CompanionError } from "../../errors.js";
@@ -60,6 +63,26 @@ type VendorCodexModule = {
     }
   ): Promise<{ threadId: string; stderr?: string | null }>;
 };
+
+type VendorAppServerModule = {
+  CodexAppServerClient: {
+    connect(
+      cwd: string,
+      options: { env?: NodeJS.ProcessEnv; disableBroker?: boolean }
+    ): Promise<{ request(method: string, params: unknown): Promise<unknown>; close(): Promise<void> }>;
+  };
+};
+
+// The app-server methods each kind of operation calls through the vendored client: the probe
+// itself reads the account and the configuration; a review starts and names a thread, reviews,
+// and may interrupt the turn; a task or transfer also resumes threads, runs turns and imports
+// sessions. `thread/list` is left out: the client goes on without it.
+const REQUIRED_METHODS: Record<CodexOperation, readonly string[]> = (() => {
+  const review = [
+    "initialize", "account/read", "config/read", "thread/start", "thread/name/set", "review/start", "turn/interrupt"
+  ];
+  return { review, full: [...review, "thread/resume", "turn/start", "externalAgentConfig/import"] };
+})();
 
 type VendorProgressEvent = {
   message: string;
@@ -109,6 +132,7 @@ export class AppServerBackend implements CodexBackend {
   readonly #runtimeCodexHome: string;
   readonly #runtimeHome: string;
   #vendorModule?: Promise<VendorCodexModule>;
+  #vendorAppServer?: Promise<VendorAppServerModule>;
 
   constructor(options: AppServerBackendOptions) {
     this.#projectRoot = path.resolve(options.projectRoot);
@@ -140,13 +164,15 @@ export class AppServerBackend implements CodexBackend {
 
     try {
       const vendor = await this.#loadVendorModule();
-      const auth = await vendor.getCodexAuthStatus(this.#probeCwd, { env: this.#codexEnv(options.codexHome) });
+      const env = this.#codexEnv(options.codexHome);
+      const auth = await vendor.getCodexAuthStatus(this.#probeCwd, { env });
       return {
         available: auth.available,
         authenticated: auth.loggedIn,
         codexVersion: version.version,
         backend: "app-server",
-        detail: auth.detail
+        detail: auth.detail,
+        ...(auth.available ? { contract: await this.#checkContract(env, options.codexHome ?? "isolated") } : {})
       };
     } catch (error) {
       return {
@@ -232,6 +258,95 @@ export class AppServerBackend implements CodexBackend {
     return { threadId: result.threadId, stderr: result.stderr ?? "" };
   }
 
+  /**
+   * Whether this Codex offers what the gateway relies on, found out from Codex itself rather than
+   * from its version number: the app-server methods the vendored client calls, and, in the
+   * isolated home, that no downstream MCP server or plugin is left switched on.
+   */
+  async #checkContract(env: NodeJS.ProcessEnv, home: CodexHome): Promise<BackendContract> {
+    const unchecked: string[] = [];
+    const offered = this.#offeredMethods(env);
+    if (offered.detail) unchecked.push(offered.detail);
+    const downstream = home === "isolated" ? await this.#enabledDownstream(env) : {};
+    if (downstream.detail) unchecked.push(downstream.detail);
+    return {
+      ...(offered.methods
+        ? {
+            missingMethods: {
+              review: REQUIRED_METHODS.review.filter((method) => !offered.methods.has(method)),
+              full: REQUIRED_METHODS.full.filter((method) => !offered.methods.has(method))
+            }
+          }
+        : {}),
+      ...(downstream.names ? { enabledDownstream: downstream.names } : {}),
+      ...(unchecked.length > 0 ? { unchecked } : {})
+    };
+  }
+
+  /** The app-server methods Codex describes in its protocol schema, without the experimental ones. */
+  #offeredMethods(env: NodeJS.ProcessEnv): { methods: Set<string>; detail?: undefined } | { methods?: undefined; detail: string } {
+    const out = mkdtempSync(path.join(os.tmpdir(), "codex-companion-schema-"));
+    try {
+      // Written into the working directory, so that no path needs quoting through the shell
+      // Windows starts Codex with.
+      const result = spawnSync(this.#codexBin, ["app-server", "generate-json-schema", "--out", "."], {
+        cwd: out,
+        env,
+        encoding: "utf8",
+        stdio: ["ignore", "ignore", "pipe"],
+        shell: process.platform === "win32",
+        windowsHide: true,
+        timeout: 15_000
+      });
+      if (result.error || result.status !== 0) {
+        const reason = result.error?.message ?? (result.stderr.trim() || `exit ${result.status ?? "unknown"}`);
+        return { detail: `Codex did not describe its app-server methods: ${reason.slice(0, 200)}` };
+      }
+      const schema = JSON.parse(readFileSync(path.join(out, "ClientRequest.json"), "utf8")) as { oneOf?: unknown };
+      const methods = new Set(
+        (Array.isArray(schema.oneOf) ? schema.oneOf : []).flatMap((variant) => {
+          const values = (variant as { properties?: { method?: { enum?: unknown } } } | null)?.properties?.method?.enum;
+          return Array.isArray(values) ? values.filter((value): value is string => typeof value === "string") : [];
+        })
+      );
+      // A schema that does not even name the first request is one this reading does not understand.
+      if (!methods.has("initialize")) return { detail: "Codex described its app-server methods in an unrecognised form." };
+      return { methods };
+    } catch (error) {
+      return { detail: `Codex did not describe its app-server methods: ${error instanceof Error ? error.message : String(error)}` };
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  }
+
+  /**
+   * The downstream MCP servers and plugins that a job in the isolated home would still load,
+   * read from an App Server started the way a job starts it. The settings a job's App Server is
+   * started with are meant to switch them all off; this checks that Codex did so.
+   */
+  async #enabledDownstream(env: NodeJS.ProcessEnv): Promise<{ names?: string[]; detail?: string }> {
+    let client: Awaited<ReturnType<VendorAppServerModule["CodexAppServerClient"]["connect"]>> | undefined;
+    try {
+      const { CodexAppServerClient } = await this.#loadVendorAppServer();
+      client = await CodexAppServerClient.connect(this.#probeCwd, { env, disableBroker: true });
+      // No working directory: the home's own settings, without those of any project.
+      const response = await client.request("config/read", { includeLayers: false, cwd: null });
+      const config = (response as { config?: unknown } | null)?.config;
+      if (!isRecord(config) || !("mcp_servers" in config)) {
+        return { detail: "Codex did not report its MCP servers, so the isolated home could not be checked." };
+      }
+      return {
+        names: [...switchedOn(config.mcp_servers, "MCP server"), ...switchedOn(config.plugins, "plugin")]
+      };
+    } catch (error) {
+      return {
+        detail: `Codex did not report its configuration: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300)
+      };
+    } finally {
+      await client?.close().catch(() => undefined);
+    }
+  }
+
   #readCodexVersion(): { available: boolean; version: string; detail: string } {
     const result = spawnSync(this.#codexBin, ["--version"], {
       cwd: this.#probeCwd,
@@ -293,6 +408,30 @@ export class AppServerBackend implements CodexBackend {
     ) as Promise<VendorCodexModule>;
     return this.#vendorModule;
   }
+
+  #loadVendorAppServer(): Promise<VendorAppServerModule> {
+    this.#vendorAppServer ??= import(
+      pathToFileURL(
+        path.join(
+          this.#projectRoot,
+          "vendor/openai-codex-plugin-cc/plugins/codex/scripts/lib/app-server.mjs"
+        )
+      ).href
+    ) as Promise<VendorAppServerModule>;
+    return this.#vendorAppServer;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** The entries of a settings table that are not switched off, each named with its kind. */
+function switchedOn(table: unknown, kind: string): string[] {
+  if (!isRecord(table)) return [];
+  return Object.entries(table)
+    .filter(([, settings]) => !(isRecord(settings) && settings.enabled === false))
+    .map(([name]) => `${kind} ${name}`);
 }
 
 function normalizeProgress(event: string | VendorProgressEvent): BackendProgress {

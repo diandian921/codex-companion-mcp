@@ -8,6 +8,22 @@ export type BackendProbe = {
   codexVersion: string;
   backend: "app-server";
   detail?: string;
+  // What the installed Codex was seen to do of what this gateway relies on, whatever its version.
+  contract?: BackendContract;
+};
+
+/** The kinds of operation that need different parts of Codex: a native review, or anything. */
+export type CodexOperation = "review" | "full";
+
+export type BackendContract = {
+  // The app-server methods each kind of operation calls that this Codex does not offer. Absent
+  // when Codex could not say which methods it offers.
+  missingMethods?: Record<CodexOperation, string[]>;
+  // The downstream MCP servers and plugins still switched on in the isolated Codex home, where a
+  // job must load none. Absent for the host's home, and when Codex could not say.
+  enabledDownstream?: string[];
+  // Why each part that could not be checked was not.
+  unchecked?: string[];
 };
 
 export type BackendProgress = {
