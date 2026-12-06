@@ -49,7 +49,7 @@ import {
   union,
   unknown,
   url
-} from "../chunks/chunk-LWO5J6EH.js";
+} from "../chunks/chunk-W26VRPL6.js";
 import {
   AppServerBackend,
   CompanionError,
@@ -57,7 +57,7 @@ import {
   classifyError,
   processCommandLine,
   stopProcessTree
-} from "../chunks/chunk-FKBSBFF5.js";
+} from "../chunks/chunk-KURM42SN.js";
 
 // src/server/main.ts
 import { createHmac } from "node:crypto";

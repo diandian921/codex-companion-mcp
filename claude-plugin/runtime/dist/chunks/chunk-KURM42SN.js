@@ -43,6 +43,7 @@ function isCompanionErrorCode(value) {
 
 // src/backend/app-server/app-server-backend.ts
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path2 from "node:path";
 import { pathToFileURL } from "node:url";
@@ -85,6 +86,18 @@ function ensureIsolatedCodexHome(options) {
 }
 
 // src/backend/app-server/app-server-backend.ts
+var REQUIRED_METHODS = (() => {
+  const review = [
+    "initialize",
+    "account/read",
+    "config/read",
+    "thread/start",
+    "thread/name/set",
+    "review/start",
+    "turn/interrupt"
+  ];
+  return { review, full: [...review, "thread/resume", "turn/start", "externalAgentConfig/import"] };
+})();
 var AppServerBackend = class {
   #projectRoot;
   #probeCwd;
@@ -94,6 +107,7 @@ var AppServerBackend = class {
   #runtimeCodexHome;
   #runtimeHome;
   #vendorModule;
+  #vendorAppServer;
   constructor(options) {
     this.#projectRoot = path2.resolve(options.projectRoot);
     this.#probeCwd = path2.resolve(options.probeCwd);
@@ -122,13 +136,15 @@ var AppServerBackend = class {
     }
     try {
       const vendor = await this.#loadVendorModule();
-      const auth = await vendor.getCodexAuthStatus(this.#probeCwd, { env: this.#codexEnv(options.codexHome) });
+      const env = this.#codexEnv(options.codexHome);
+      const auth = await vendor.getCodexAuthStatus(this.#probeCwd, { env });
       return {
         available: auth.available,
         authenticated: auth.loggedIn,
         codexVersion: version.version,
         backend: "app-server",
-        detail: auth.detail
+        detail: auth.detail,
+        ...auth.available ? { contract: await this.#checkContract(env, options.codexHome ?? "isolated") } : {}
       };
     } catch (error) {
       return {
@@ -203,6 +219,86 @@ var AppServerBackend = class {
     }));
     return { threadId: result.threadId, stderr: result.stderr ?? "" };
   }
+  /**
+   * Whether this Codex offers what the gateway relies on, found out from Codex itself rather than
+   * from its version number: the app-server methods the vendored client calls, and, in the
+   * isolated home, that no downstream MCP server or plugin is left switched on.
+   */
+  async #checkContract(env, home) {
+    const unchecked = [];
+    const offered = this.#offeredMethods(env);
+    if (offered.detail) unchecked.push(offered.detail);
+    const downstream = home === "isolated" ? await this.#enabledDownstream(env) : {};
+    if (downstream.detail) unchecked.push(downstream.detail);
+    return {
+      ...offered.methods ? {
+        missingMethods: {
+          review: REQUIRED_METHODS.review.filter((method) => !offered.methods.has(method)),
+          full: REQUIRED_METHODS.full.filter((method) => !offered.methods.has(method))
+        }
+      } : {},
+      ...downstream.names ? { enabledDownstream: downstream.names } : {},
+      ...unchecked.length > 0 ? { unchecked } : {}
+    };
+  }
+  /** The app-server methods Codex describes in its protocol schema, without the experimental ones. */
+  #offeredMethods(env) {
+    const out = mkdtempSync(path2.join(os.tmpdir(), "codex-companion-schema-"));
+    try {
+      const result = spawnSync(this.#codexBin, ["app-server", "generate-json-schema", "--out", "."], {
+        cwd: out,
+        env,
+        encoding: "utf8",
+        stdio: ["ignore", "ignore", "pipe"],
+        shell: process.platform === "win32",
+        windowsHide: true,
+        timeout: 15e3
+      });
+      if (result.error || result.status !== 0) {
+        const reason = result.error?.message ?? (result.stderr.trim() || `exit ${result.status ?? "unknown"}`);
+        return { detail: `Codex did not describe its app-server methods: ${reason.slice(0, 200)}` };
+      }
+      const schema = JSON.parse(readFileSync(path2.join(out, "ClientRequest.json"), "utf8"));
+      const methods = new Set(
+        (Array.isArray(schema.oneOf) ? schema.oneOf : []).flatMap((variant) => {
+          const values = variant?.properties?.method?.enum;
+          return Array.isArray(values) ? values.filter((value) => typeof value === "string") : [];
+        })
+      );
+      if (!methods.has("initialize")) return { detail: "Codex described its app-server methods in an unrecognised form." };
+      return { methods };
+    } catch (error) {
+      return { detail: `Codex did not describe its app-server methods: ${error instanceof Error ? error.message : String(error)}` };
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  }
+  /**
+   * The downstream MCP servers and plugins that a job in the isolated home would still load,
+   * read from an App Server started the way a job starts it. The settings a job's App Server is
+   * started with are meant to switch them all off; this checks that Codex did so.
+   */
+  async #enabledDownstream(env) {
+    let client;
+    try {
+      const { CodexAppServerClient } = await this.#loadVendorAppServer();
+      client = await CodexAppServerClient.connect(this.#probeCwd, { env, disableBroker: true });
+      const response = await client.request("config/read", { includeLayers: false, cwd: null });
+      const config = response?.config;
+      if (!isRecord(config) || !("mcp_servers" in config)) {
+        return { detail: "Codex did not report its MCP servers, so the isolated home could not be checked." };
+      }
+      return {
+        names: [...switchedOn(config.mcp_servers, "MCP server"), ...switchedOn(config.plugins, "plugin")]
+      };
+    } catch (error) {
+      return {
+        detail: `Codex did not report its configuration: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300)
+      };
+    } finally {
+      await client?.close().catch(() => void 0);
+    }
+  }
   #readCodexVersion() {
     const result = spawnSync(this.#codexBin, ["--version"], {
       cwd: this.#probeCwd,
@@ -254,7 +350,23 @@ ${result.stderr}`.trim();
     ).href);
     return this.#vendorModule;
   }
+  #loadVendorAppServer() {
+    this.#vendorAppServer ??= import(pathToFileURL(
+      path2.join(
+        this.#projectRoot,
+        "vendor/openai-codex-plugin-cc/plugins/codex/scripts/lib/app-server.mjs"
+      )
+    ).href);
+    return this.#vendorAppServer;
+  }
 };
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function switchedOn(table, kind) {
+  if (!isRecord(table)) return [];
+  return Object.entries(table).filter(([, settings]) => !(isRecord(settings) && settings.enabled === false)).map(([name]) => `${kind} ${name}`);
+}
 function normalizeProgress(event) {
   if (typeof event === "string") {
     return { message: event, phase: "running" };

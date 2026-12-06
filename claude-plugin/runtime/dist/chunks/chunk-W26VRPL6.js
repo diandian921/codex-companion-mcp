@@ -4,7 +4,7 @@ import {
   __export,
   isCompanionErrorCode,
   stopProcessTree
-} from "./chunk-FKBSBFF5.js";
+} from "./chunk-KURM42SN.js";
 
 // src/auth/token-authenticator.ts
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -616,6 +616,23 @@ var compatibilityModes = ["strict", "review-warn", "warn"];
 function allowsUnvalidatedVersion(mode, operation) {
   return mode === "warn" || mode === "review-warn" && operation === "review";
 }
+function contractProblem(contract, operation) {
+  if (contract?.enabledDownstream?.length) {
+    return `The isolated Codex home still has ${contract.enabledDownstream.join(", ")} switched on, which its jobs must not load; Codex did not apply the settings that switch them off. Remove them from the isolated home's config.toml.`;
+  }
+  const missing = contract?.missingMethods?.[operation] ?? [];
+  if (missing.length > 0) return `This Codex lacks app-server methods the gateway calls: ${missing.join(", ")}.`;
+  return void 0;
+}
+function contractNotes(contract) {
+  const notes = [];
+  const fullOnly = contract?.missingMethods?.full.filter((method) => !contract.missingMethods?.review.includes(method));
+  if (fullOnly?.length && !contract?.missingMethods?.review.length) {
+    notes.push(`Only native read-only review can start: this Codex lacks ${fullOnly.join(", ")}.`);
+  }
+  if (contract?.unchecked?.length) notes.push(`Not checked: ${contract.unchecked.join(" ")}`);
+  return notes;
+}
 var ReadinessGate = class {
   #backend;
   #supportedVersions;
@@ -644,16 +661,22 @@ var ReadinessGate = class {
     const pending = this.#backend.probe().then((probe) => {
       const compatible = this.#supportedVersions.includes(probe.codexVersion);
       const reviewAllowed = compatible || allowsUnvalidatedVersion(this.#mode, "review");
+      const blocked = contractProblem(probe.contract, "review");
+      const warnings = [
+        ...!compatible && reviewAllowed ? [
+          `Codex ${probe.codexVersion} is not in the validated set (${this.#supportedVersions.join(", ")}).` + (this.#mode === "review-warn" ? " Only native read-only review can start Codex on this version." : blocked ? "" : ' The daemon is serving anyway because compatibility mode is "warn".')
+        ] : [],
+        ...blocked ? [blocked] : [],
+        ...contractNotes(probe.contract)
+      ];
       const state = {
         ...probe,
         compatible,
         supportedVersion: this.#supportedVersions.join(", "),
         supportedVersions: [...this.#supportedVersions],
         mode: this.#mode,
-        ready: probe.available && probe.authenticated && reviewAllowed,
-        ...!compatible && reviewAllowed ? {
-          compatibilityWarning: `Codex ${probe.codexVersion} is not in the validated set (${this.#supportedVersions.join(", ")}). ` + (this.#mode === "review-warn" ? "Only native read-only review can start Codex on this version." : 'The daemon is serving anyway because compatibility mode is "warn".')
-        } : {}
+        ready: probe.available && probe.authenticated && reviewAllowed && !blocked,
+        ...warnings.length > 0 ? { compatibilityWarning: warnings.join(" ") } : {}
       };
       this.#state = state;
       this.#updatedAt = this.#now();
@@ -685,6 +708,8 @@ var ReadinessGate = class {
         `Codex ${state.codexVersion} is unsupported; expected one of ${this.#supportedVersions.join(", ")}. Set CODEX_COMPANION_CODEX_VERSION_MODE=warn to serve anyway after validating manually.`
       );
     }
+    const problem = contractProblem(state.contract, operation);
+    if (problem) throw new CompanionError("CODEX_INCOMPATIBLE", `Codex ${state.codexVersion}: ${problem}`);
     if (!state.authenticated) throw new CompanionError("CODEX_UNAUTHENTICATED", "Host Codex is not authenticated.");
     return state;
   }

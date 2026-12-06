@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { CodexBackend } from "../../src/backend/codex-backend.js";
-import { ReadinessGate } from "../../src/backend/readiness-gate.js";
+import type { BackendContract, CodexBackend } from "../../src/backend/codex-backend.js";
+import { compatibilityModes, ReadinessGate } from "../../src/backend/readiness-gate.js";
 import { parseDaemonConfig } from "../../src/server/config.js";
 
 test("readiness gate rejects unauthenticated and unsupported Codex runtimes", async () => {
@@ -94,9 +94,11 @@ test("default daemon mode serves all operations on an unvalidated version and st
   );
 });
 
-function backend(version: string, authenticated: boolean): CodexBackend {
+function backend(version: string, authenticated: boolean, contract?: BackendContract): CodexBackend {
   return {
-    async probe() { return { available: true, authenticated, codexVersion: version, backend: "app-server" }; },
+    async probe() {
+      return { available: true, authenticated, codexVersion: version, backend: "app-server", ...(contract ? { contract } : {}) };
+    },
     async review() { throw new Error("unused"); },
     async task() { throw new Error("unused"); },
     async transfer() { throw new Error("unused"); }
@@ -112,4 +114,55 @@ test("review-warn admits only native review on an unvalidated version", async ()
   await assert.rejects(() => gate.requireReady(), { code: "CODEX_INCOMPATIBLE" });
   const supported = new ReadinessGate(backend("0.144.1", true), supportedCodexVersion, { mode: versionMode });
   assert.equal((await supported.requireReady()).compatible, true);
+});
+
+test("in every mode, a Codex that lacks a method an operation calls cannot start that operation", async () => {
+  const lacksReview = { missingMethods: { review: ["review/start"], full: ["review/start"] } };
+  for (const mode of compatibilityModes) {
+    const gate = new ReadinessGate(backend("0.144.1", true, lacksReview), "0.144.1", { mode });
+    assert.equal((await gate.probe()).ready, false, mode);
+    await assert.rejects(() => gate.requireReady("review"), { code: "CODEX_INCOMPATIBLE" });
+    await assert.rejects(() => gate.requireReady(), { code: "CODEX_INCOMPATIBLE" });
+  }
+
+  const lacksImport = { missingMethods: { review: [], full: ["externalAgentConfig/import"] } };
+  const gate = new ReadinessGate(backend("0.172.0", true, lacksImport), "0.144.1", { mode: "warn" });
+  const review = await gate.requireReady("review");
+  assert.equal(review.ready, true);
+  assert.match(review.compatibilityWarning ?? "", /Only native read-only review can start: this Codex lacks externalAgentConfig\/import/);
+  await assert.rejects(() => gate.requireReady(), { code: "CODEX_INCOMPATIBLE" });
+});
+
+test("downstream servers left on in the isolated home stop every operation, whatever the version mode", async () => {
+  const leaky = { missingMethods: { review: [], full: [] }, enabledDownstream: ["MCP server docs"] };
+  for (const mode of compatibilityModes) {
+    const gate = new ReadinessGate(backend("0.144.1", true, leaky), "0.144.1", { mode });
+    assert.equal((await gate.probe()).ready, false, mode);
+    await assert.rejects(() => gate.requireReady("review"), { code: "CODEX_INCOMPATIBLE" });
+  }
+  // What an operator reads says why, and does not claim the daemon serves anyway.
+  const state = await new ReadinessGate(backend("0.172.0", true, leaky), "0.144.1", { mode: "warn" }).probe();
+  assert.match(state.compatibilityWarning ?? "", /still has MCP server docs switched on/);
+  assert.doesNotMatch(state.compatibilityWarning ?? "", /serving anyway/);
+});
+
+test("a version outside the validated set serves by default once Codex keeps the contract", async () => {
+  const { supportedCodexVersion, versionMode } = parseDaemonConfig({});
+  const kept = { missingMethods: { review: [], full: [] }, enabledDownstream: [] };
+  const state = await new ReadinessGate(backend("0.172.0", true, kept), supportedCodexVersion, { mode: versionMode })
+    .requireReady();
+  assert.equal(state.ready, true);
+  assert.equal(state.compatible, false);
+  // Strict mode still holds Codex to the validated versions, contract or not.
+  await assert.rejects(
+    () => new ReadinessGate(backend("0.172.0", true, kept), supportedCodexVersion, { mode: "strict" }).requireReady("review"),
+    { code: "CODEX_INCOMPATIBLE" }
+  );
+});
+
+test("parts of the contract Codex could not report are noted and stop nothing", async () => {
+  const unchecked = { unchecked: ["Codex did not describe its app-server methods: exit 2"] };
+  const state = await new ReadinessGate(backend("0.144.1", true, unchecked), "0.144.1", { mode: "strict" }).requireReady();
+  assert.equal(state.ready, true);
+  assert.match(state.compatibilityWarning ?? "", /^Not checked: Codex did not describe its app-server methods/);
 });
