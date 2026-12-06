@@ -417,7 +417,7 @@ docker exec cc /home/claude/.npm-global/bin/claude plugin install codex-mcp@code
 最后新开 Claude Code 会话。可以用以下方式确认新增文件确实进入缓存：
 
 ```bash
-docker exec cc test -f /home/claude/.claude/plugins/cache/codex-companion-local/codex-mcp/0.1.5/scripts/local-gateway-url.mjs
+docker exec cc test -f /home/claude/.claude/plugins/cache/codex-companion-local/codex-mcp/0.1.6/scripts/local-gateway-url.mjs
 ```
 
 依赖或 vendored runtime 升级还必须运行：

@@ -5,13 +5,13 @@
   },
   "metadata": {
     "description": "Local Codex Companion MCP plugin marketplace.",
-    "version": "0.1.5"
+    "version": "0.1.6"
   },
   "plugins": [
     {
       "name": "codex-mcp",
       "description": "Use the authenticated host Codex runtime through Codex Companion MCP.",
-      "version": "0.1.5",
+      "version": "0.1.6",
       "author": {
         "name": "OpenAI upstream + local MCP transport"
       },

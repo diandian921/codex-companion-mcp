@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 
 import { AppServerBackend } from "../../src/backend/app-server/app-server-backend.js";
 import { canSymlink, removeAfterTests, SYMLINKS_UNAVAILABLE } from "../support/cleanup.js";
@@ -36,7 +36,7 @@ test("the readiness probe finds Codex installed the way npm installs it", async 
 // methods its `app-server generate-json-schema` lists in ClientRequest.json, and an App Server
 // whose `config/read` reports the given MCP servers and plugins. Every start is recorded with
 // the arguments and Codex home it was given.
-function contractCodex(options: {
+function contractCodex(t: TestContext, options: {
   methods: string[] | "no-schema";
   mcpServers?: Record<string, { enabled: boolean }>;
   plugins?: Record<string, { enabled: boolean }>;
@@ -91,10 +91,18 @@ function contractCodex(options: {
   if (process.platform === "win32") {
     writeFileSync(path.join(bin, "codex.cmd"), `@"${process.execPath}" "%~dp0codex" %*\r\n`);
   }
+  // The vendored client looks for Codex on the daemon's own PATH before it starts one with the
+  // environment it is given, so this Codex has to come first on both.
+  const previousPath = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${previousPath ?? ""}`;
+  t.after(() => {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+  });
   const backend = new AppServerBackend({
     projectRoot: process.cwd(),
     probeCwd: root,
-    env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`, CODEX_HOME: undefined },
+    env: { ...process.env, CODEX_HOME: undefined },
     hostCodexHome,
     runtimeCodexHome: path.join(root, "runtime-codex"),
     runtimeHome: path.join(root, "runtime-home")
@@ -110,8 +118,8 @@ const ALL_METHODS = [
   "turn/interrupt", "thread/resume", "turn/start", "externalAgentConfig/import", "thread/list"
 ];
 
-test("the probe names the app-server methods each kind of operation needs and Codex lacks", async () => {
-  const { backend } = contractCodex({
+test("the probe names the app-server methods each kind of operation needs and Codex lacks", async (t) => {
+  const { backend } = contractCodex(t, {
     methods: ALL_METHODS.filter((method) => method !== "review/start" && method !== "externalAgentConfig/import")
   });
   const probe = await backend.probe({ codexHome: "host" });
@@ -121,8 +129,8 @@ test("the probe names the app-server methods each kind of operation needs and Co
   });
 });
 
-test("a Codex that cannot describe its methods leaves them unchecked rather than missing", async () => {
-  const { backend } = contractCodex({ methods: "no-schema" });
+test("a Codex that cannot describe its methods leaves them unchecked rather than missing", async (t) => {
+  const { backend } = contractCodex(t, { methods: "no-schema" });
   const probe = await backend.probe({ codexHome: "host" });
   assert.equal(probe.contract?.missingMethods, undefined);
   assert.match(probe.contract?.unchecked?.join(" ") ?? "", /did not describe its app-server methods/);
@@ -130,7 +138,7 @@ test("a Codex that cannot describe its methods leaves them unchecked rather than
 
 test("the probe reports downstream MCP servers and plugins left switched on in the isolated home", async (t) => {
   if (!canSymlink) return t.skip(SYMLINKS_UNAVAILABLE);
-  const { backend, starts, runtimeCodexHome } = contractCodex({
+  const { backend, starts, runtimeCodexHome } = contractCodex(t, {
     methods: ALL_METHODS,
     mcpServers: { docs: { enabled: true }, off: { enabled: false } },
     plugins: { "helper@market": { enabled: true } }
@@ -148,8 +156,8 @@ test("the probe reports downstream MCP servers and plugins left switched on in t
   assert.ok(appServers.some((start) => start.args.includes("mcp_servers={}")));
 });
 
-test("the host's own home is not held to the isolated home's rule", async () => {
-  const { backend } = contractCodex({ methods: ALL_METHODS, mcpServers: { docs: { enabled: true } } });
+test("the host's own home is not held to the isolated home's rule", async (t) => {
+  const { backend } = contractCodex(t, { methods: ALL_METHODS, mcpServers: { docs: { enabled: true } } });
   const probe = await backend.probe({ codexHome: "host" });
   assert.deepEqual(probe.contract, { missingMethods: { review: [], full: [] } });
 });
