@@ -489,8 +489,9 @@ CI 在 Ubuntu、macOS 和 Windows 上各跑一遍。隔离主目录需要创建�
 Windows 账号会跳过相关用例。
 
 插件自带一份打包好的 daemon（`claude-plugin/runtime/`），由 `npm run bundle` 从 `src/`、
-`skills/` 和 vendored Codex 客户端生成并随仓库提交。改动这些来源后要重新生成，并升级插件版本号，
-这样 `plugin update` 才会拿到新版本。
+`skills/` 和 vendored Codex 客户端生成并随仓库提交。改动这些来源后要重新生成，并升级版本号，
+这样 `plugin update` 才会拿到新版本。版本号在 `package.json`、插件清单和 marketplace 里是同一个数
+（`bundle:check` 会检查），daemon 把它报告为 `serverVersion`。
 
 真实 E2E 只使用临时 Git 仓库或 fixture：
 
