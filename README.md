@@ -33,30 +33,7 @@ should**, and **a job lives independently of the call that started it**.
 Jobs live in the daemon's SQLite database and advance as `jobId → status → result`. A client can
 disconnect, reconnect or switch sessions and still collect the result.
 
-```mermaid
-flowchart LR
-  subgraph Clients["Local clients"]
-    HostClaude["Host Claude Code<br/>local token"]
-    ContainerClaude["Container Claude Code / OpenCode<br/>sandboxed token"]
-  end
-
-  subgraph Host["Host"]
-    Gateway["Codex Companion daemon<br/>127.0.0.1:47831/mcp"]
-    Store["SQLite<br/>client / job / result"]
-    Worker["One worker per job<br/>read-only or workspace-write"]
-    Codex["codex app-server"]
-    Auth["~/.codex/auth.json"]
-    Workspace["Allowed workspace"]
-  end
-
-  HostClaude -->|"Bearer token"| Gateway
-  ContainerClaude -->|"host.docker.internal + Bearer token"| Gateway
-  Gateway --> Store
-  Gateway --> Worker
-  Worker --> Codex
-  Codex -. "read by host processes only" .-> Auth
-  Worker --> Workspace
-```
+![Codex Companion MCP: who holds what, and where the boundaries are](docs/diagrams/trust-boundary.en.svg)
 
 ## Choose a setup
 
@@ -206,9 +183,7 @@ as usual.
 
 ### How a job runs
 
-```text
-review / task → jobId → status (blocks, streams progress) → result → report
-```
+![Codex Companion MCP: a job outlives the call that started it](docs/diagrams/job-lifecycle.en.svg)
 
 - `status` gives lifecycle only, never the result. With a progress token it blocks for up to 120
   seconds, streaming events and heartbeats; if the job is still running when the window ends, call

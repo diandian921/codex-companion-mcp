@@ -26,30 +26,7 @@
 作业落在 daemon 的 SQLite 里，按 `jobId → status → result` 推进。客户端断线、重连、换个会话
 都能继续取结果。
 
-```mermaid
-flowchart LR
-  subgraph Clients["本机客户端"]
-    HostClaude["宿主 Claude Code<br/>local token"]
-    ContainerClaude["容器 Claude Code / OpenCode<br/>sandboxed token"]
-  end
-
-  subgraph Host["宿主机"]
-    Gateway["Codex Companion daemon<br/>127.0.0.1:47831/mcp"]
-    Store["SQLite<br/>client / job / result"]
-    Worker["每个作业一个 Worker<br/>read-only 或 workspace-write"]
-    Codex["codex app-server"]
-    Auth["~/.codex/auth.json"]
-    Workspace["允许的工作区"]
-  end
-
-  HostClaude -->|"Bearer token"| Gateway
-  ContainerClaude -->|"host.docker.internal + Bearer token"| Gateway
-  Gateway --> Store
-  Gateway --> Worker
-  Worker --> Codex
-  Codex -. "只由宿主进程读取" .-> Auth
-  Worker --> Workspace
-```
+![Codex Companion MCP：谁持有什么，边界在哪里](docs/diagrams/trust-boundary.zh-CN.svg)
 
 ## 选择部署方式
 
@@ -188,9 +165,7 @@ docker exec cc node -e 'fetch("http://host.docker.internal:47831/healthz").then(
 
 ### 一个作业怎么走
 
-```text
-review / task → jobId → status（阻塞并推送进度）→ result → 汇报
-```
+![Codex Companion MCP：作业的生命周期独立于发起它的调用](docs/diagrams/job-lifecycle.zh-CN.svg)
 
 - `status` 只给生命周期信息，从不包含正文。带 progress token 时最多阻塞 120 秒，期间推送事件和
   心跳；窗口用完作业还在跑，就再调一次。`waitMs: 0` 是非阻塞快照。
