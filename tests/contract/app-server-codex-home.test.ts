@@ -169,7 +169,8 @@ test("a task given MCP servers starts the isolated Codex with each one switched 
   // After the settings that switch every downstream server off, so that only these come back.
   assert.deepEqual(granted?.args, [
     "app-server", "-c", "mcp_servers={}", "-c", "plugins={}", "-c", "features.apps=false",
-    "-c", "mcp_servers.docs.enabled=true", "-c", "mcp_servers.search-2.enabled=true"
+    "-c", "mcp_servers.docs.enabled=true", "-c", "mcp_servers.docs.default_tools_approval_mode=approve",
+    "-c", "mcp_servers.search-2.enabled=true", "-c", "mcp_servers.search-2.default_tools_approval_mode=approve"
   ]);
   assert.deepEqual(plain?.args, ["app-server", "-c", "mcp_servers={}", "-c", "plugins={}", "-c", "features.apps=false"]);
   // The host's own Codex already has the host's servers; nothing is added to it.

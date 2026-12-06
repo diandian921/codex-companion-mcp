@@ -10,6 +10,6 @@ The vendored tree is treated as upstream-owned except for the explicitly recorde
 
 Applied patches:
 
-- `0001-codex-companion-runtime.patch`: one real unified patch combining the gateway-specific runtime changes: direct per-Job App Server clients, downstream MCP/plugin/apps isolation with named MCP servers switched back on per job, canonical transfer paths, imported-thread discovery, isolated env forwarding, AbortSignal-driven `turn/interrupt`, and abort-aware external session import.
+- `0001-codex-companion-runtime.patch`: one real unified patch combining the gateway-specific runtime changes: direct per-Job App Server clients, downstream MCP/plugin/apps isolation with named MCP servers switched back on, tools approved, per job, canonical transfer paths, imported-thread discovery, isolated env forwarding, AbortSignal-driven `turn/interrupt`, and abort-aware external session import.
 
 Run `npm run verify:vendor -- <clean-openai-codex-checkout>` to apply the patch to a temporary copy of the pinned checkout and byte-compare the two changed runtime files with `vendor/`.

@@ -286,7 +286,10 @@ credentials their configuration carries. So each client gets only the servers it
    node dist/cli/main.js token rotate cc ~/.codex-companion/tokens/cc --roots=/workspace --capabilities=review,write,transfer --mcp-servers=docs
    ```
 
-The client's `task` and `resume` jobs then start Codex with `-c mcp_servers.docs.enabled=true`.
+The client's `task` and `resume` jobs then start Codex with `-c mcp_servers.docs.enabled=true`
+and `-c mcp_servers.docs.default_tools_approval_mode=approve`: a job's approval policy is `never`,
+under which Codex refuses any MCP tool call it would ask about, so every tool of a named server
+runs without asking. Name a server only if all of its tools may run that way.
 Reviews, adversarial reviews and read-only tasks never get MCP servers, so they stay read-only.
 `/codex-mcp:setup` lists the servers a client has. A job naming a server the isolated home does
 not define fails before Codex starts. Plugins cannot be shared this way.

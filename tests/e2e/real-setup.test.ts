@@ -18,7 +18,7 @@ test("setup reuses the authenticated host Codex App Server", { skip: !runReal },
   removeAfterTests(runtimeCodexHome);
   const backend = new AppServerBackend({
     projectRoot: process.cwd(),
-    probeCwd: "/Users/your-user/workspace",
+    probeCwd: tmpdir(),
     runtimeCodexHome
   });
   const server = createCompanionMcpServer({ backend, publicRoots: ["/workspace"] });
@@ -39,7 +39,8 @@ test("setup reuses the authenticated host Codex App Server", { skip: !runReal },
   assert.equal(setup.ready, true);
   assert.equal(setup.authenticated, true);
   assert.equal(setup.backend, "app-server");
-  assert.match(String(setup.codexVersion), /^0\.144\.1$/);
+  // Any Codex that passes the contract check serves; the validated set only adds a note.
+  assert.match(String(setup.codexVersion), /^\d+\.\d+\.\d+$/);
 });
 
 test(

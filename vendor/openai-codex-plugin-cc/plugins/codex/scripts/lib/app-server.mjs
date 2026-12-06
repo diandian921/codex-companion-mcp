@@ -361,12 +361,18 @@ export class CodexAppServerClient {
   }
 }
 
-// The named MCP servers switched back on, one setting each. A name is checked again here, as it
-// becomes part of a config key and, on Windows, of a shell command line.
+// The named MCP servers switched back on, with their tools approved: a job's approval policy is
+// `never`, under which Codex refuses every MCP tool call it would otherwise ask about. A name is
+// checked again here, as it becomes part of a config key and, on Windows, of a shell command
+// line. The value is left bare, so that no quote has to survive that shell; Codex takes a value
+// that is not TOML as a string.
 function enabledMcpServerArgs(env) {
   const names = (env[ENABLE_MCP_SERVERS_ENV] ?? "").split(",").filter(Boolean);
   for (const name of names) {
     if (!MCP_SERVER_NAME.test(name)) throw new Error(`Invalid MCP server name: ${JSON.stringify(name)}`);
   }
-  return names.flatMap((name) => ["-c", `mcp_servers.${name}.enabled=true`]);
+  return names.flatMap((name) => [
+    "-c", `mcp_servers.${name}.enabled=true`,
+    "-c", `mcp_servers.${name}.default_tools_approval_mode=approve`
+  ]);
 }

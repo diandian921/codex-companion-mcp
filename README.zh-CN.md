@@ -259,7 +259,10 @@ CODEX_COMPANION_SHARED_SKILLS="$HOME/.agents/skills" node dist/cli/main.js insta
    node dist/cli/main.js token rotate cc ~/.codex-companion/tokens/cc --roots=/workspace --capabilities=review,write,transfer --mcp-servers=docs
    ```
 
-之后这个客户端的 `task` 和 `resume` 作业启动 Codex 时会带上 `-c mcp_servers.docs.enabled=true`。
+之后这个客户端的 `task` 和 `resume` 作业启动 Codex 时会带上 `-c mcp_servers.docs.enabled=true`
+和 `-c mcp_servers.docs.default_tools_approval_mode=approve`。作业的审批策略固定为 `never`，在这个
+策略下，凡是需要审批的 MCP 工具调用 Codex 一律拒绝，所以被点名的 server 的所有工具都免审批运行。
+只点名那些所有工具都可以这样运行的 server。
 review、adversarial review 和只读 task 永远不开 MCP，保持只读。`/codex-mcp:setup` 会列出客户端能用的
 server。作业点名的 server 若在隔离主目录里没有定义，会在启动 Codex 之前失败。插件不能这样共享。
 

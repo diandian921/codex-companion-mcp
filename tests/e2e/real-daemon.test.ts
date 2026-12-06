@@ -155,7 +155,12 @@ async function waitTerminal(client: Client, id: string, timeoutMs = 180_000) {
   while (Date.now() < deadline) {
     const status = await client.callTool({ name: "status", arguments: { jobId: id } });
     const job = unwrapStatus(status.structuredContent);
-    if (["completed", "failed", "cancelled", "interrupted"].includes(String(job.status))) return job;
+    if (["completed", "failed", "cancelled", "interrupted"].includes(String(job.status))) {
+      // `status` gives the lifecycle only; the answer comes from `result`, as for any client.
+      if (!job.resultAvailable) return job;
+      const body = (await client.callTool({ name: "result", arguments: { jobId: id } })).structuredContent as Record<string, unknown>;
+      return { ...job, result: body.result ?? body };
+    }
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   throw new Error(`Timed out waiting for terminal job ${id}`);
