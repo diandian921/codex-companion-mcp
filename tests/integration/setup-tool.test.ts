@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 
 import type { CodexBackend } from "../../src/backend/codex-backend.js";
 import { createCompanionMcpServer } from "../../src/mcp/create-server.js";
+
+// The release version, which the server reports as its own.
+const packageVersion = (JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string }).version;
 
 test("an MCP client can inspect host Codex readiness through setup", async (t) => {
   const backend: CodexBackend = {
@@ -55,7 +59,7 @@ test("an MCP client can inspect host Codex readiness through setup", async (t) =
   const result = await client.callTool({ name: "setup", arguments: {} });
   assert.deepEqual(result.structuredContent, {
     ready: true,
-    serverVersion: "0.1.0",
+    serverVersion: packageVersion,
     codexVersion: "0.144.1",
     authenticated: true,
     backend: "app-server",

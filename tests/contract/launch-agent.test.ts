@@ -15,6 +15,7 @@ test("LaunchAgent persists every daemon runtime and policy setting", () => {
     workspaceRoot: "/Users/me/workspace",
     publicRoots: ["/workspace", "/Users/me/workspace"],
     hostCodexHome: "/Users/me/.codex",
+    sharedSkillRoots: ["/Users/me/.agents/skills", "/Users/me/team-skills"],
     port: 47831,
     resultTtlMs: 3 * 24 * 60 * 60 * 1_000,
     cancelGraceMs: 4_000,
@@ -32,6 +33,7 @@ test("LaunchAgent persists every daemon runtime and policy setting", () => {
   for (const [key, value] of [
     ["CODEX_COMPANION_PUBLIC_ROOTS", "/workspace,/Users/me/workspace"],
     ["CODEX_HOME", "/Users/me/.codex"],
+    ["CODEX_COMPANION_SHARED_SKILLS", "/Users/me/\\.agents/skills,/Users/me/team-skills"],
     ["CODEX_COMPANION_RESULT_TTL_DAYS", "3"],
     ["CODEX_COMPANION_CANCEL_GRACE_MS", "4000"],
     ["CODEX_COMPANION_STATUS_MAX_WAIT_MS", "180000"],

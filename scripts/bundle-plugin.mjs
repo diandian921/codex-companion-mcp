@@ -35,6 +35,8 @@ const copied = [
   "skills"
 ];
 
+requireOneVersion();
+
 if (!check) rmSync(target, { recursive: true, force: true });
 const built = await build({
   absWorkingDir: repo,
@@ -73,6 +75,25 @@ if (check) {
   console.log("claude-plugin/runtime matches the sources.");
 } else {
   console.log(`Built ${path.relative(repo, target)} (${(size(target) / 1024).toFixed(0)} KiB).`);
+}
+
+/**
+ * The daemon reports the version in package.json; `plugin update` decides by the plugin's. They
+ * are one release, so they are one number, raised together.
+ */
+function requireOneVersion() {
+  const read = (file) => JSON.parse(readFileSync(path.join(repo, file), "utf8"));
+  const marketplace = read(".claude-plugin/marketplace.json");
+  const versions = {
+    "package.json": read("package.json").version,
+    "claude-plugin/.claude-plugin/plugin.json": read("claude-plugin/.claude-plugin/plugin.json").version,
+    ".claude-plugin/marketplace.json metadata": marketplace.metadata?.version,
+    ".claude-plugin/marketplace.json codex-mcp": marketplace.plugins?.find((plugin) => plugin.name === "codex-mcp")?.version
+  };
+  if (new Set(Object.values(versions)).size !== 1) {
+    console.error(`Release versions differ; raise them together:\n${Object.entries(versions).map(([file, version]) => `  ${file}: ${version}`).join("\n")}`);
+    process.exit(1);
+  }
 }
 
 /**

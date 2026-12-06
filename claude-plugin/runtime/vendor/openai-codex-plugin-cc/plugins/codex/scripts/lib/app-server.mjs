@@ -21,6 +21,8 @@ const PLUGIN_MANIFEST = JSON.parse(fs.readFileSync(PLUGIN_MANIFEST_URL, "utf8"))
 
 export const BROKER_ENDPOINT_ENV = "CODEX_COMPANION_APP_SERVER_ENDPOINT";
 export const DISABLE_DOWNSTREAM_MCP_ENV = "CODEX_COMPANION_DISABLE_DOWNSTREAM_MCP";
+export const ENABLE_MCP_SERVERS_ENV = "CODEX_COMPANION_ENABLE_MCP_SERVERS";
+const MCP_SERVER_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 export const BROKER_BUSY_RPC_CODE = -32001;
 
 /** @type {ClientInfo} */
@@ -191,7 +193,7 @@ class SpawnedCodexAppServerClient extends AppServerClientBase {
     const env = this.options.env ?? process.env;
     const args =
       env[DISABLE_DOWNSTREAM_MCP_ENV] === "1"
-        ? ["app-server", "-c", "mcp_servers={}", "-c", "plugins={}"]
+        ? ["app-server", "-c", "mcp_servers={}", "-c", "plugins={}", "-c", "features.apps=false", ...enabledMcpServerArgs(env)]
         : ["app-server"];
     this.proc = spawn("codex", args, {
       cwd: this.cwd,
@@ -357,4 +359,20 @@ export class CodexAppServerClient {
     await client.initialize();
     return client;
   }
+}
+
+// The named MCP servers switched back on, with their tools approved: a job's approval policy is
+// `never`, under which Codex refuses every MCP tool call it would otherwise ask about. A name is
+// checked again here, as it becomes part of a config key and, on Windows, of a shell command
+// line. The value is left bare, so that no quote has to survive that shell; Codex takes a value
+// that is not TOML as a string.
+function enabledMcpServerArgs(env) {
+  const names = (env[ENABLE_MCP_SERVERS_ENV] ?? "").split(",").filter(Boolean);
+  for (const name of names) {
+    if (!MCP_SERVER_NAME.test(name)) throw new Error(`Invalid MCP server name: ${JSON.stringify(name)}`);
+  }
+  return names.flatMap((name) => [
+    "-c", `mcp_servers.${name}.enabled=true`,
+    "-c", `mcp_servers.${name}.default_tools_approval_mode=approve`
+  ]);
 }

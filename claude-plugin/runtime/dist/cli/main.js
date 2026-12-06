@@ -8,12 +8,13 @@ import {
   generateClientToken,
   parseCapabilities,
   parseDaemonConfig,
+  parseMcpServers,
   parseProfile,
   revokeClientToken
-} from "../chunks/chunk-W26VRPL6.js";
+} from "../chunks/chunk-2JTV5NKE.js";
 import {
   AppServerBackend
-} from "../chunks/chunk-KURM42SN.js";
+} from "../chunks/chunk-OE2OFUTX.js";
 
 // src/cli/main.ts
 import { existsSync as existsSync2, mkdirSync, readFileSync } from "node:fs";
@@ -44,7 +45,8 @@ function renderLaunchAgent(options) {
     <key>CODEX_COMPANION_STATE_ROOT</key><string>${xml(options.stateRoot)}</string>
     <key>CODEX_COMPANION_WORKSPACE</key><string>${xml(options.workspaceRoot)}</string>
     <key>CODEX_COMPANION_PUBLIC_ROOTS</key><string>${xml(options.publicRoots.join(","))}</string>
-    <key>CODEX_HOME</key><string>${xml(options.hostCodexHome)}</string>
+    <key>CODEX_HOME</key><string>${xml(options.hostCodexHome)}</string>${options.sharedSkillRoots?.length ? `
+    <key>CODEX_COMPANION_SHARED_SKILLS</key><string>${xml(options.sharedSkillRoots.join(","))}</string>` : ""}
     <key>CODEX_COMPANION_PORT</key><string>${options.port}</string>
     <key>CODEX_COMPANION_HOST</key><string>127.0.0.1</string>
     <key>CODEX_COMPANION_RESULT_TTL_DAYS</key><string>${resultTtlDays}</string>
@@ -91,7 +93,8 @@ async function doctor(env = process.env, dependencies = {}) {
     env,
     hostCodexHome: config.hostCodexHome,
     runtimeCodexHome: path.join(stateRoot, "codex-home"),
-    runtimeHome: path.join(stateRoot, "runtime-home")
+    runtimeHome: path.join(stateRoot, "runtime-home"),
+    sharedSkillRoots: config.sharedSkillRoots
   });
   const probe = await new ReadinessGate(
     backend,
@@ -172,6 +175,7 @@ async function main() {
         ...flags.get("--roots") ? { allowedRoots: flags.get("--roots").split(",").filter(Boolean) } : {},
         ...flags.get("--max-active") ? { maxActiveJobs: Number(flags.get("--max-active")) } : {},
         ...flags.get("--profile") ? { profile: parseProfile(flags.get("--profile")) } : {},
+        ...flags.has("--mcp-servers") ? { mcpServers: parseMcpServers(flags.get("--mcp-servers")) } : {},
         workspaceRoot: hostRoot
       }));
       return;
@@ -210,6 +214,7 @@ function install() {
     workspaceRoot: config.hostRoot,
     publicRoots: config.publicRoots,
     hostCodexHome: config.hostCodexHome,
+    sharedSkillRoots: config.sharedSkillRoots,
     port: config.port,
     resultTtlMs: config.resultTtlMs,
     cancelGraceMs: config.cancelGraceMs,

@@ -22,6 +22,12 @@ export type BackendContract = {
   // The downstream MCP servers and plugins still switched on in the isolated Codex home, where a
   // job must load none. Absent for the host's home, and when Codex could not say.
   enabledDownstream?: string[];
+  // Whether the isolated Codex still adds the MCP server for the apps of the signed-in account,
+  // which only `features.apps` switches off. Absent when it does not, or when Codex could not say.
+  appsSwitchedOn?: true;
+  // Every MCP server the isolated home defines, switched on or not: the names a client's jobs
+  // may switch on. Absent for the host's home, and when Codex could not say.
+  mcpServers?: string[];
   // Why each part that could not be checked was not.
   unchecked?: string[];
 };
@@ -70,6 +76,9 @@ export type BackendTaskRequest = {
   readOnly?: boolean;
   resumeThreadId?: string;
   codexHome?: CodexHome;
+  // MCP servers of the isolated home to switch on for this turn. Set by the service from the
+  // client's record, never from what a caller asked for.
+  mcpServers?: string[];
   model?: string;
   effort?: string;
   onProgress?: (event: BackendProgress) => void;

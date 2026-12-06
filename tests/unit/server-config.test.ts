@@ -46,3 +46,12 @@ test("daemon configuration rejects ambiguous compatibility and workspace policy 
     /CODEX_COMPANION_PUBLIC_ROOTS/
   );
 });
+
+test("shared skill roots are absolute directories, none unless configured", () => {
+  assert.deepEqual(parseDaemonConfig({}).sharedSkillRoots, []);
+  assert.deepEqual(
+    parseDaemonConfig({ CODEX_COMPANION_SHARED_SKILLS: "/a/skills, /b/skills,,/a/skills" }).sharedSkillRoots,
+    [path.resolve("/a/skills"), path.resolve("/b/skills")]
+  );
+  assert.throws(() => parseDaemonConfig({ CODEX_COMPANION_SHARED_SKILLS: "skills" }), /CODEX_COMPANION_SHARED_SKILLS/);
+});

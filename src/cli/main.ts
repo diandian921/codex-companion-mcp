@@ -8,7 +8,7 @@ import { doctor } from "../server/doctor-report.js";
 import { ensureClientToken, generateClientToken, revokeClientToken } from "../server/client-tokens.js";
 import { parseDaemonConfig } from "../server/config.js";
 import { allowsUnvalidatedVersion, type CompatibilityMode } from "../backend/readiness-gate.js";
-import { parseCapabilities, parseProfile } from "../auth/token-authenticator.js";
+import { parseCapabilities, parseMcpServers, parseProfile } from "../auth/token-authenticator.js";
 import { PROXY_ENV_NAMES } from "../jobs/worker-supervisor.js";
 
 const LABEL = "com.local.codex-companion-mcp";
@@ -52,6 +52,7 @@ async function main(): Promise<void> {
         ...(flags.get("--roots") ? { allowedRoots: flags.get("--roots")!.split(",").filter(Boolean) } : {}),
         ...(flags.get("--max-active") ? { maxActiveJobs: Number(flags.get("--max-active")) } : {}),
         ...(flags.get("--profile") ? { profile: parseProfile(flags.get("--profile")!) } : {}),
+        ...(flags.has("--mcp-servers") ? { mcpServers: parseMcpServers(flags.get("--mcp-servers")!) } : {}),
         workspaceRoot: hostRoot
       }));
       return;
@@ -90,6 +91,7 @@ function install(): void {
     workspaceRoot: config.hostRoot,
     publicRoots: config.publicRoots,
     hostCodexHome: config.hostCodexHome,
+    sharedSkillRoots: config.sharedSkillRoots,
     port: config.port,
     resultTtlMs: config.resultTtlMs,
     cancelGraceMs: config.cancelGraceMs,

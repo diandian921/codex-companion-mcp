@@ -11,6 +11,8 @@ export type DaemonConfig = {
   hostRoot: string;
   publicRoots: string[];
   hostCodexHome: string;
+  // Directories of host skills that sandboxed clients' Codex loads as its user's own.
+  sharedSkillRoots: string[];
   host: "127.0.0.1";
   port: number;
   resultTtlMs: number;
@@ -47,6 +49,13 @@ export function parseDaemonConfig(env: NodeJS.ProcessEnv = process.env): DaemonC
   if (publicRoots.some((root) => !path.isAbsolute(root))) {
     throw new Error("CODEX_COMPANION_PUBLIC_ROOTS must contain only absolute paths.");
   }
+  const sharedSkillRoots = (env.CODEX_COMPANION_SHARED_SKILLS ?? "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+  if (sharedSkillRoots.some((root) => !path.isAbsolute(root))) {
+    throw new Error("CODEX_COMPANION_SHARED_SKILLS must contain only absolute paths.");
+  }
   const host = env.CODEX_COMPANION_HOST ?? "127.0.0.1";
   if (host !== "127.0.0.1") {
     throw new Error("CODEX_COMPANION_HOST must be 127.0.0.1.");
@@ -69,6 +78,7 @@ export function parseDaemonConfig(env: NodeJS.ProcessEnv = process.env): DaemonC
     hostRoot,
     publicRoots,
     hostCodexHome: path.resolve(env.CODEX_HOME ?? path.join(home, ".codex")),
+    sharedSkillRoots: [...new Set(sharedSkillRoots.map((root) => path.resolve(root)))],
     host,
     port: numericEnv(env, "CODEX_COMPANION_PORT", 47_831, portSchema),
     resultTtlMs: resultTtlDays * 24 * 60 * 60 * 1_000,

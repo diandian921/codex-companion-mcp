@@ -33,30 +33,7 @@ should**, and **a job lives independently of the call that started it**.
 Jobs live in the daemon's SQLite database and advance as `jobId → status → result`. A client can
 disconnect, reconnect or switch sessions and still collect the result.
 
-```mermaid
-flowchart LR
-  subgraph Clients["Local clients"]
-    HostClaude["Host Claude Code<br/>local token"]
-    ContainerClaude["Container Claude Code / OpenCode<br/>sandboxed token"]
-  end
-
-  subgraph Host["Host"]
-    Gateway["Codex Companion daemon<br/>127.0.0.1:47831/mcp"]
-    Store["SQLite<br/>client / job / result"]
-    Worker["One worker per job<br/>read-only or workspace-write"]
-    Codex["codex app-server"]
-    Auth["~/.codex/auth.json"]
-    Workspace["Allowed workspace"]
-  end
-
-  HostClaude -->|"Bearer token"| Gateway
-  ContainerClaude -->|"host.docker.internal + Bearer token"| Gateway
-  Gateway --> Store
-  Gateway --> Worker
-  Worker --> Codex
-  Codex -. "read by host processes only" .-> Auth
-  Worker --> Workspace
-```
+![Codex Companion MCP: who holds what, and where the boundaries are](docs/diagrams/trust-boundary.en.svg)
 
 ## Choose a setup
 
@@ -206,9 +183,7 @@ as usual.
 
 ### How a job runs
 
-```text
-review / task → jobId → status (blocks, streams progress) → result → report
-```
+![Codex Companion MCP: a job outlives the call that started it](docs/diagrams/job-lifecycle.en.svg)
 
 - `status` gives lifecycle only, never the result. With a progress token it blocks for up to 120
   seconds, streaming events and heartbeats; if the job is still running when the window ends, call
@@ -235,8 +210,9 @@ It depends on the client's profile. Observed on Codex 0.172.0:
 | | `sandboxed` | `local` |
 |---|---|---|
 | Codex home | The daemon's own `~/.codex-companion/codex-home`, linking only the host's `auth.json` | Your own `~/.codex` |
-| Your MCP servers and plugins | Not loaded. If any is enabled in the isolated home, the daemon refuses to start Codex | Loaded |
-| Skills installed on this machine (`~/.codex/skills`, `~/.agents/skills`) | Not loaded: `CODEX_HOME` and `HOME` point at the daemon's own directories | Loaded |
+| MCP servers | Only those the client's token names, [defined in the isolated home](#give-container-clients-skills-and-mcp-servers), and only in jobs that may write | All of yours |
+| Plugins, and the apps of your ChatGPT account (`codex_apps`) | Not loaded. If Codex would still load any, the daemon refuses to start it | Loaded |
+| Skills installed on this machine (`~/.codex/skills`, `~/.agents/skills`) | Only those under the directories in `CODEX_COMPANION_SHARED_SKILLS`; none by default | Loaded |
 | Skills in the repository (`.agents/skills` in the project) | Loaded | Loaded |
 | Codex's built-in system skills | Loaded | Loaded |
 | The project's `.codex/config.toml` | Not loaded: the isolated home trusts no project | Per your own trust settings |
@@ -247,6 +223,51 @@ the daemon offers the same `delegate-to-codex` guidance through the MCP skills e
 (`io.modelcontextprotocol/skills`). Do not give it to a Claude Code that has the plugin, or it will
 see the skill twice. The daemon reads `skills/` once at start: if any skill there is invalid, none
 is offered and the log says why; after changing those files, restart the daemon.
+
+### Give container clients skills and MCP servers
+
+**Skills** are instructions, and any script they carry runs in the job's Codex sandbox. Share
+whole directories of them with every sandboxed client:
+
+```bash
+CODEX_COMPANION_SHARED_SKILLS="$HOME/.agents/skills" node dist/cli/main.js install
+```
+
+`install` records the setting from the shell it runs in, so give it again whenever you run
+`install`, upgrades included; without it the links are removed. Each skill in those directories
+(a subdirectory holding `SKILL.md`; names starting with a dot are skipped) is linked into `~/.codex-companion/runtime-home/.agents/skills`, where the isolated Codex
+reads its user's skills. The links are brought up to date whenever a job starts, so a skill
+installed later is picked up without a restart. When two directories have a skill of the same
+name, the first listed wins.
+
+**MCP servers** run on the host as your user, outside the sandbox Codex gives the turn, with the
+credentials their configuration carries. So each client gets only the servers its token names:
+
+1. Define the server in the isolated home, `~/.codex-companion/codex-home/config.toml`, switched off.
+   Jobs start with a minimal environment, so put what the server needs in its `env`:
+
+   ```toml
+   [mcp_servers.docs]
+   command = "npx"
+   args = ["-y", "@example/docs-mcp"]
+   env = { DOCS_API_KEY = "..." }
+   enabled = false
+   ```
+
+2. Name it in the client's token, then copy the new token into the container as in
+   [step 2](#2-put-the-cc-token-in-the-container):
+
+   ```bash
+   node dist/cli/main.js token rotate cc ~/.codex-companion/tokens/cc --roots=/workspace --capabilities=review,write,transfer --mcp-servers=docs
+   ```
+
+The client's `task` and `resume` jobs then start Codex with `-c mcp_servers.docs.enabled=true`
+and `-c mcp_servers.docs.default_tools_approval_mode=approve`: a job's approval policy is `never`,
+under which Codex refuses any MCP tool call it would ask about, so every tool of a named server
+runs without asking. Name a server only if all of its tools may run that way.
+Reviews, adversarial reviews and read-only tasks never get MCP servers, so they stay read-only.
+`/codex-mcp:setup` lists the servers a client has. A job naming a server the isolated home does
+not define fails before Codex starts. Plugins cannot be shared this way.
 
 ### Stop review gate (off by default)
 
@@ -272,9 +293,12 @@ readiness, it asks Codex:
   which are checked against those the gateway calls. Without a method a review needs, nothing
   starts; without only a method task, resume or transfer needs, review alone is allowed.
 - **Downstream isolation** (isolated home only): an App Server is started the way a job starts
-  one, and `config/read` must show no MCP server or plugin still enabled. Startup flags cannot be
+  one, and `config/read` must show no MCP server or plugin enabled; a client's jobs switch on only
+  the MCP servers its token names. Startup flags cannot be
   relied on for this: on Codex 0.172.0 `-c mcp_servers={}` and `-c plugins={}`, meant to switch
-  them off, have no effect.
+  them off, have no effect. Signed in, Codex also adds a `codex_apps` server for the apps of the
+  account that no `mcp_servers` entry names; jobs start with `-c features.apps=false`, which does
+  hold, and the check confirms `config/read` reports it off.
 
 Both apply in every compatibility mode. If Codex cannot answer one of them (for example, the schema
 subcommand is gone), that part is reported as not checked in `setup` and `doctor` and stops nothing.
@@ -303,8 +327,8 @@ or a hostile multi-tenant system.
   job does not exist for you.
 - A `sandboxed` client names paths only within the configured workspace roots; `..`, sibling
   prefixes and symbolic-link escapes are refused.
-- Reviews are always `read-only`; tasks are at most `workspace-write`; the approval policy is
-  always `never`. There is no `danger-full-access`, arbitrary environment, arbitrary App Server
+- Reviews are always `read-only`, and no MCP server is switched on for them or any other read-only
+  job; tasks are at most `workspace-write`; the approval policy is always `never`. There is no `danger-full-access`, arbitrary environment, arbitrary App Server
   method or arbitrary `CODEX_HOME`: the token's profile decides the home, and a request cannot.
 - A container needs no Codex credentials and should have none. `CODEX_COMPANION_URL` accepts only
   `/mcp` on `http://127.0.0.1`, `http://localhost` or `http://host.docker.internal`, so the token
@@ -323,6 +347,10 @@ or a hostile multi-tenant system.
   user can, including a `local` token.
 - A client with a token can have Codex read the worker's environment, including proxy addresses
   that may carry credentials.
+- An MCP server a token names acts for that client with your user's rights and the server's own
+  credentials, and nothing in the gateway limits what it does. Name one only for a client you
+  would trust with those credentials.
+- A shared skill's files can be read by every sandboxed client's Codex.
 - The threads Codex stores itself (used by `resume`) are outside the 7-day retention.
 
 So: **issue tokens only to clients you trust**. Grant `host_transfer_path` only to clients on the
@@ -370,6 +398,9 @@ node dist/cli/main.js token revoke <client-id>
 
 # A local token for a client on this machine; it must be kept outside the shared workspace
 node dist/cli/main.js token create my-laptop ~/.config/codex-companion/local-token --profile=local --capabilities=review,write,transfer
+
+# A sandboxed client whose write jobs may use the isolated home's `docs` MCP server
+node dist/cli/main.js token rotate cc ~/.codex-companion/tokens/cc --roots=/workspace --capabilities=review,write,transfer --mcp-servers=docs
 ```
 
 `--max-active` is 1 or 2. `rotate` must repeat every capability you want, or the client falls back
@@ -387,6 +418,7 @@ replacement; running `install` again repairs missing, mismatched or interrupted 
 | `CODEX_COMPANION_WORKSPACE` | `~/workspace` | Host workspace root |
 | `CODEX_COMPANION_PUBLIC_ROOTS` | `/workspace,<host root>` | Absolute path aliases clients may use |
 | `CODEX_HOME` | `~/.codex` | Host Codex home |
+| `CODEX_COMPANION_SHARED_SKILLS` | none | Comma-separated absolute directories of skills sandboxed clients' Codex loads |
 | `CODEX_COMPANION_PORT` | `47831` | Loopback port |
 | `CODEX_COMPANION_RESULT_TTL_DAYS` | `7` | Days to keep a job's sensitive data |
 | `CODEX_COMPANION_CANCEL_GRACE_MS` | `3000` | Grace from SIGTERM to SIGKILL |
@@ -468,7 +500,9 @@ daemon: `~/.codex-companion/logs/daemon.log`.
 | Container connection times out | Check that the daemon listens on `127.0.0.1:47831`, that the container resolves `host.docker.internal`, and that `CODEX_COMPANION_URL` is not set to an external or HTTPS address. |
 | `Codex ... is not in the validated set` | A note only. In the default `warn` mode Codex serves once it passes the contract check. Run the full automated and real end-to-end tests before adding a version to the validated set. |
 | `This Codex lacks app-server methods the gateway calls` | The operations that need them would fail part-way, so the daemon does not start them. Use a Codex version that offers them. |
-| `The isolated Codex home still has ... switched on` | The isolated home's `config.toml` enables an MCP server or plugin, and Codex does not switch it off from the startup flags. Remove those entries from `~/.codex-companion/codex-home/config.toml`. |
+| `The isolated Codex home still has ... switched on` | The isolated home's `config.toml` enables an MCP server or plugin, and Codex does not switch it off from the startup flags. In `~/.codex-companion/codex-home/config.toml`, remove those entries or set `enabled = false`. |
+| `The isolated Codex still adds the MCP server for the apps of the signed-in account` | This Codex ignores `-c features.apps=false`, so a sandboxed job could reach the apps of your ChatGPT account. Use a Codex version that honours it (0.144.1 and 0.172.0 do). |
+| `This client may use MCP servers the isolated Codex home does not define` | The token names a server missing from `~/.codex-companion/codex-home/config.toml`. Define it there with `enabled = false`, or rotate the token without it. |
 | `Not logged in` | Run `codex login` on the host. A container should neither sign in to Codex nor contain `~/.codex/auth.json`. |
 | Claude reports `OAuth session expired` | The container's own Claude sign-in expired; run `/login` in the container. Unrelated to Codex and the gateway token. |
 | Marketplace path not found | Work out the container path from the repository's path within the host workspace and the mount point; do not copy the example. |
@@ -488,7 +522,9 @@ accounts without that right skip the tests that depend on it.
 
 The plugin carries a bundled daemon (`claude-plugin/runtime/`), generated by `npm run bundle` from
 `src/`, `skills/` and the vendored Codex client, and committed with the source. After changing
-those, regenerate it and raise the plugin version so that `plugin update` picks it up.
+those, regenerate it and raise the version so that `plugin update` picks it up. The version is
+one number in `package.json`, the plugin manifest and the marketplace (which `bundle:check`
+enforces); the daemon reports it as `serverVersion`.
 
 Real end-to-end tests use only temporary Git repositories or fixtures:
 

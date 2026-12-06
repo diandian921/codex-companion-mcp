@@ -1,6 +1,6 @@
 {
   "name": "codex-companion-mcp",
-  "version": "0.1.0",
+  "version": "0.1.7",
   "private": true,
   "type": "module",
   "description": "A host-side MCP gateway for safely sharing one local Codex runtime with trusted local clients.",

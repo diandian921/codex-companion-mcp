@@ -42,6 +42,8 @@ export type CompanionMcpServerOptions = {
   profile?: ClientProfile;
   readiness?: ReadinessGate;
   maxActiveJobs?: number;
+  // The isolated home's MCP servers this client's write jobs switch on.
+  mcpServers?: string[];
   // Skills to offer over MCP. They are attached only for a client whose capabilities include
   // `skills`.
   skills?: SkillCatalog;
@@ -133,7 +135,8 @@ export function createCompanionMcpServer(options: CompanionMcpServerOptions): Mc
       options.clientId ?? "local-client",
       options.publicRoots,
       options.maxActiveJobs ?? 1,
-      options.profile ?? "sandboxed"
+      options.profile ?? "sandboxed",
+      options.mcpServers ?? []
     );
   }
 
@@ -153,7 +156,8 @@ export function createCompanionMcpServer(options: CompanionMcpServerOptions): Mc
         backend: z.literal("app-server"),
         allowedRoots: z.array(z.string()),
         profile: z.enum(CLIENT_PROFILES),
-        capabilities: z.array(z.string())
+        capabilities: z.array(z.string()),
+        mcpServers: z.array(z.string()).optional()
       }),
       annotations: {
         readOnlyHint: true,
@@ -175,7 +179,8 @@ export function createCompanionMcpServer(options: CompanionMcpServerOptions): Mc
         backend: probe.backend,
         allowedRoots: [...options.publicRoots],
         profile: options.profile ?? "sandboxed",
-        capabilities: advertisedCapabilities(options.capabilities)
+        capabilities: advertisedCapabilities(options.capabilities),
+        ...(options.mcpServers?.length ? { mcpServers: [...options.mcpServers] } : {})
       };
 
       return response(structuredContent);

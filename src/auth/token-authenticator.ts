@@ -12,6 +12,20 @@ export function parseCapabilities(list: string): ClientCapability[] {
   if (names.some((name) => !known.includes(name))) throw new Error("Invalid capability.");
   return names as ClientCapability[];
 }
+// An MCP server is named the way Codex names a config.toml table, and the name becomes part of
+// a `-c mcp_servers.<name>.enabled=true` argument, which Windows passes through a shell.
+const MCP_SERVER_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** The MCP server names in a comma-separated list, as an operator gives them on a command line. */
+export function parseMcpServers(list: string): string[] {
+  const names = [...new Set(list.split(",").map((name) => name.trim()).filter(Boolean))];
+  const invalid = names.find((name) => !MCP_SERVER_NAME.test(name));
+  if (invalid !== undefined) {
+    throw new Error(`Invalid MCP server name: ${JSON.stringify(invalid)}. Use letters, digits, _ and -.`);
+  }
+  return names;
+}
+
 // How far a client is trusted. A `sandboxed` client, such as one in a container, reaches the
 // workspace through the roots it was given and gets a Codex that shares nothing with the host
 // but its sign-in. A `local` client is the host user's own: it names host directories as
@@ -36,6 +50,9 @@ export type ClientTokenRecord = {
   maxActiveJobs?: number;
   // Absent on records written before profiles existed: those clients are sandboxed.
   profile?: ClientProfile;
+  // The MCP servers of the isolated Codex home that this client's write jobs switch on. Only a
+  // sandboxed client has any: a local client's Codex already loads the host's own.
+  mcpServers?: string[];
 };
 
 export type ClientRecordSource = ClientTokenRecord[] | (() => ClientTokenRecord[]);

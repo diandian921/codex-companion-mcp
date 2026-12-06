@@ -170,6 +170,40 @@ test("clients recorded before profiles existed stay sandboxed", (t) => {
   }
 });
 
+test("a database from before MCP server lists gains the column and keeps a client's list", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-client-mcp-migration-"));
+  removeAfterTests(root);
+  const file = path.join(root, "jobs.sqlite3");
+  // The clients table at schema version 9, with profiles and without MCP servers.
+  const before = new DatabaseSync(file);
+  before.exec(`
+    CREATE TABLE clients (
+      client_id TEXT PRIMARY KEY,
+      token_hash TEXT NOT NULL,
+      pending_token_hash TEXT,
+      capabilities_json TEXT NOT NULL,
+      allowed_roots_json TEXT NOT NULL DEFAULT '[]',
+      max_active_jobs INTEGER NOT NULL DEFAULT 1,
+      profile TEXT NOT NULL DEFAULT 'sandboxed',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL
+    );
+    INSERT INTO clients (client_id, token_hash, capabilities_json, allowed_roots_json, updated_at)
+    VALUES ('cc', '${"c".repeat(64)}', '["review","write"]', '["/workspace"]', '2026-01-01T00:00:00.000Z');
+    PRAGMA user_version = 9;
+  `);
+  before.close();
+
+  const store = new JobStore(file);
+  t.after(() => store.close());
+  const [client] = store.listClients();
+  assert.equal(client?.mcpServers, undefined);
+  store.upsertClient({ ...client!, mcpServers: ["docs", "search"] });
+  assert.deepEqual(store.listClients()[0]?.mcpServers, ["docs", "search"]);
+  store.upsertClient({ ...client!, mcpServers: [] });
+  assert.equal(store.listClients()[0]?.mcpServers, undefined);
+});
+
 test("Stop gate leases atomically reuse active and matching completed Jobs", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "companion-stop-gate-"));
   removeAfterTests(root);

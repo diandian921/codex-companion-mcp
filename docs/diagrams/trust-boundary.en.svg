@@ -1,0 +1,322 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1360 750" width="1360" height="750" role="img" aria-label="Codex Companion MCP: who holds what, and where the boundaries are">
+<title>Codex Companion MCP: who holds what, and where the boundaries are</title>
+<defs>
+  <pattern id="dots" width="18" height="18" patternUnits="userSpaceOnUse">
+    <circle cx="9" cy="9" r="1.05" fill="#D8D6CE"/>
+  </pattern>
+  <pattern id="hatch" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+    <line x1="0" y1="0" x2="0" y2="10" stroke="#1F1F1F" stroke-width="1" opacity="0.14"/>
+  </pattern>
+</defs>
+<rect width="1360" height="750" rx="10" fill="#FAF9F5"/>
+<rect width="1360" height="750" rx="10" fill="url(#dots)"/>
+<g font-family="'Balsamiq Sans','Chalkboard SE','Comic Neue','Comic Sans MS','Marker Felt',cursive,sans-serif">
+<rect x="0" y="0" width="1360" height="52" fill="#ECEBE5"/>
+<path d="M0 52 Q680 53 1360 51.5" fill="none" stroke="#1F1F1F" stroke-width="2.6"/>
+<text x="680" y="34" font-size="22" font-weight="700" text-anchor="middle" fill="#1F1F1F">Codex Companion MCP — Architecture &amp; Trust Boundary</text>
+<path d="M24.2 147.6 L318 147.5 L317.4 722.4 L23.7 722.1Z" fill="#F2F1EC"/>
+<text x="42" y="182" font-size="14.5" font-weight="700" text-anchor="start" fill="#575550">OUTSIDE HOST</text>
+<rect x="46" y="257" width="262" height="240" rx="3" fill="#000" opacity="0.1"/>
+<rect x="40" y="250" width="262" height="240" fill="#FFFFFF"/>
+<rect x="40" y="250" width="262" height="26" fill="#E2E1DB"/>
+<rect x="40" y="474" width="262" height="16" fill="#ECEBE5"/>
+<circle cx="54.9" cy="263.1" r="4.5" fill="#FFFFFF" stroke="#1F1F1F" stroke-width="1.8"/>
+<circle cx="71.2" cy="262.9" r="4.5" fill="#FFFFFF" stroke="#1F1F1F" stroke-width="1.8"/>
+<circle cx="86.8" cy="262.8" r="4.5" fill="#FFFFFF" stroke="#1F1F1F" stroke-width="1.8"/>
+<text x="187" y="268" font-size="13" font-weight="700" text-anchor="middle" fill="#575550">Terminal · Container</text>
+<path d="M39.3 275.9 Q171.5 277 302.6 276.5" fill="none" stroke="#1F1F1F" stroke-width="2.1" stroke-linecap="round"/>
+<path d="M40.2 275.7 Q171.2 276.4 300.6 274.6" fill="none" stroke="#1F1F1F" stroke-width="1" stroke-linecap="round" opacity="0.62"/>
+<path d="M39.8 474.4 Q172.5 473.3 302.3 472.6" fill="none" stroke="#1F1F1F" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M38.8 475.4 Q169.9 475.2 301.4 472.8" fill="none" stroke="#1F1F1F" stroke-width="0.9" stroke-linecap="round" opacity="0.62"/>
+<path d="M288.9 487.2 Q293.8 482.1 297.6 478.2" fill="none" stroke="#1F1F1F" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M295.4 486.9 Q296.7 485.3 298.7 482.8" fill="none" stroke="#1F1F1F" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M40.6 248.8 Q172.2 250.2 301.9 251.3" fill="none" stroke="#1F1F1F" stroke-width="2.6" stroke-linecap="round"/>
+<path d="M38.7 250.9 Q171.4 251.4 303.4 249.3" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M300.9 249.5 Q300.4 370.7 302.8 490.5" fill="none" stroke="#1F1F1F" stroke-width="2.6" stroke-linecap="round"/>
+<path d="M302.9 250.7 Q302.2 370.6 301.8 488.7" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M302.4 488.5 Q171.7 490.1 41.4 488.6" fill="none" stroke="#1F1F1F" stroke-width="2.6" stroke-linecap="round"/>
+<path d="M301.4 489.9 Q171.2 488.4 40.2 488.9" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M38.6 490.8 Q39.9 371.1 41.3 249.7" fill="none" stroke="#1F1F1F" stroke-width="2.6" stroke-linecap="round"/>
+<path d="M39.4 490.2 Q41.6 369.3 39.5 248.9" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<text x="58" y="312" font-size="21" font-weight="700" text-anchor="start" fill="#1F1F1F">Container (cc)</text>
+<text x="58" y="340" font-size="15" font-weight="400" text-anchor="start" fill="#575550">Claude Code / OpenCode</text>
+<rect x="58" y="367.8" width="149.8" height="28.5" rx="14.3" fill="#D4E6FF" stroke="#1F1F1F" stroke-width="1.6"/>
+<text x="132.9" y="387.1" font-size="14.5" font-weight="700" text-anchor="middle" fill="#1F1F1F">sandboxed token</text>
+<path d="M59.9 422 Q66.1 428.4 72.1 434.1" fill="none" stroke="#C83E32" stroke-width="2.6" stroke-linecap="round"/>
+<path d="M71.9 422.4 Q65.7 428.5 60.1 434.1" fill="none" stroke="#C83E32" stroke-width="2.6" stroke-linecap="round"/>
+<text x="82" y="434" font-size="15.5" font-weight="700" text-anchor="start" fill="#1F1F1F">No Codex sign-in</text>
+<rect x="63" y="572" width="226" height="76" rx="3" fill="#000" opacity="0.09"/>
+<path d="M58.2 565.7 L284.4 565.8 L283.9 641.9 L57.5 641.5Z" fill="#FFFFFF"/>
+<path d="M56.7 566.3 Q170.4 566.6 282.8 565.2" fill="none" stroke="#1F1F1F" stroke-width="2.2" stroke-linecap="round"/>
+<path d="M58.2 566.5 Q169.7 566.1 283 564.6" fill="none" stroke="#1F1F1F" stroke-width="1.1" stroke-linecap="round" opacity="0.62"/>
+<path d="M283.3 566.5 Q284.3 604.8 284 642.2" fill="none" stroke="#1F1F1F" stroke-width="2.2" stroke-linecap="round"/>
+<path d="M283.4 565.8 Q283.1 604.8 284.1 641.9" fill="none" stroke="#1F1F1F" stroke-width="1.1" stroke-linecap="round" opacity="0.62"/>
+<path d="M285.4 643.2 Q171.2 640.6 58.3 641.6" fill="none" stroke="#1F1F1F" stroke-width="2.2" stroke-linecap="round"/>
+<path d="M283.6 640.7 Q170.1 641.6 57.9 640.7" fill="none" stroke="#1F1F1F" stroke-width="1.1" stroke-linecap="round" opacity="0.62"/>
+<path d="M58.1 641.7 Q57.3 603.3 58 566.5" fill="none" stroke="#1F1F1F" stroke-width="2.2" stroke-linecap="round"/>
+<path d="M58.5 641.4 Q58.7 604.1 58.1 565.7" fill="none" stroke="#1F1F1F" stroke-width="1.1" stroke-linecap="round" opacity="0.62"/>
+<path d="M80.8 592.8 L93.8 592.8 L98 597.9 L123.3 597.9 L123.3 620.6 L80.8 620.6Z" fill="#000" opacity="0.09"/>
+<path d="M76.8 590.3 L92.1 590.3 L97.2 596.2 L119.3 596.2 L119.3 616.6 L76.8 616.6Z" fill="#E5E3DC" stroke="#1F1F1F" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M78.9 600.5 Q98.6 599.8 117 600.1" fill="none" stroke="#1F1F1F" stroke-width="1.5" stroke-linecap="round"/>
+<text x="132" y="602" font-size="16" font-weight="700" text-anchor="start" fill="#1F1F1F">/workspace</text>
+<text x="132" y="624" font-size="13" font-weight="400" text-anchor="start" fill="#575550">mounted path</text>
+<text x="368" y="92" font-size="13.5" font-weight="700" text-anchor="middle" fill="#575550">HOST TRUST</text>
+<text x="368" y="111" font-size="13.5" font-weight="700" text-anchor="middle" fill="#575550">BOUNDARY</text>
+<path d="M366.5 125 Q367.8 422.3 367.1 722.3" fill="none" stroke="#1F1F1F" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="8 7"/>
+<rect x="423" y="90" width="918" height="642" rx="3" fill="#000" opacity="0.09"/>
+<path d="M418.5 83.7 L1335.5 83.8 L1336.7 725.9 L417.5 725.7Z" fill="#FFFFFF"/>
+<path d="M419.6 82.7 Q875.1 85.2 1334.6 84.6" fill="none" stroke="#1F1F1F" stroke-width="2.8" stroke-linecap="round"/>
+<path d="M419 84.6 Q877.1 83.9 1334.8 82.6" fill="none" stroke="#1F1F1F" stroke-width="1.3" stroke-linecap="round" opacity="0.62"/>
+<path d="M1337.6 83 Q1337.8 403.9 1337.1 725.6" fill="none" stroke="#1F1F1F" stroke-width="2.8" stroke-linecap="round"/>
+<path d="M1336.9 83.2 Q1337.5 405.1 1334.4 725.7" fill="none" stroke="#1F1F1F" stroke-width="1.3" stroke-linecap="round" opacity="0.62"/>
+<path d="M1336.6 725.3 Q876.6 724.1 418.1 727.4" fill="none" stroke="#1F1F1F" stroke-width="2.8" stroke-linecap="round"/>
+<path d="M1334.9 725.6 Q877 724.3 419 725" fill="none" stroke="#1F1F1F" stroke-width="1.3" stroke-linecap="round" opacity="0.62"/>
+<path d="M418 725.2 Q419 403.4 417.9 83.3" fill="none" stroke="#1F1F1F" stroke-width="2.8" stroke-linecap="round"/>
+<path d="M418.4 726.9 Q419.3 402.8 417.9 84.8" fill="none" stroke="#1F1F1F" stroke-width="1.3" stroke-linecap="round" opacity="0.62"/>
+<text x="442" y="120" font-size="21" font-weight="700" text-anchor="start" fill="#1F1F1F">macOS HOST (one user)</text>
+<rect x="452" y="153" width="214" height="152" rx="3" fill="#000" opacity="0.1"/>
+<rect x="446" y="146" width="214" height="152" fill="#FFFFFF"/>
+<rect x="446" y="146" width="214" height="26" fill="#E2E1DB"/>
+<rect x="446" y="282" width="214" height="16" fill="#ECEBE5"/>
+<circle cx="461" cy="159.2" r="4.5" fill="#FFFFFF" stroke="#1F1F1F" stroke-width="1.8"/>
+<circle cx="476.7" cy="159.2" r="4.5" fill="#FFFFFF" stroke="#1F1F1F" stroke-width="1.8"/>
+<circle cx="493.1" cy="159.1" r="4.5" fill="#FFFFFF" stroke="#1F1F1F" stroke-width="1.8"/>
+<text x="569" y="164" font-size="13" font-weight="700" text-anchor="middle" fill="#575550">Terminal · Host</text>
+<path d="M446.3 173.2 Q553.1 171.2 660.3 170.8" fill="none" stroke="#1F1F1F" stroke-width="2.1" stroke-linecap="round"/>
+<path d="M445.6 173.2 Q553.5 172.2 659 170.9" fill="none" stroke="#1F1F1F" stroke-width="1" stroke-linecap="round" opacity="0.62"/>
+<path d="M445.5 282.6 Q552.5 282.6 659.1 281.9" fill="none" stroke="#1F1F1F" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M447.1 280.7 Q551.9 282.9 659.1 281" fill="none" stroke="#1F1F1F" stroke-width="0.9" stroke-linecap="round" opacity="0.62"/>
+<path d="M647.1 295.4 Q651.3 290.7 656.3 286.3" fill="none" stroke="#1F1F1F" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M652.7 295.3 Q654.6 293.4 656.6 291.2" fill="none" stroke="#1F1F1F" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M446 146.6 Q552.1 146.7 659.2 146.3" fill="none" stroke="#1F1F1F" stroke-width="2.6" stroke-linecap="round"/>
+<path d="M445.5 147.1 Q554.6 145.3 659.7 147.1" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M660.1 146.5 Q659.1 221.3 660.9 298" fill="none" stroke="#1F1F1F" stroke-width="2.6" stroke-linecap="round"/>
+<path d="M659.3 146.6 Q660.6 221.8 659.6 298.2" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M660.2 297.2 Q554.1 298.5 445.4 297.6" fill="none" stroke="#1F1F1F" stroke-width="2.6" stroke-linecap="round"/>
+<path d="M660.4 298.9 Q553.3 298.8 447.3 296.9" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M445.2 297.5 Q447.3 223.4 446.9 146.9" fill="none" stroke="#1F1F1F" stroke-width="2.6" stroke-linecap="round"/>
+<path d="M445.6 298.1 Q446.1 222.2 446.7 147.1" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<text x="464" y="202" font-size="18" font-weight="700" text-anchor="start" fill="#1F1F1F">Host Claude Code</text>
+<text x="464" y="226" font-size="13.5" font-weight="400" text-anchor="start" fill="#575550">runs directly on this host</text>
+<rect x="464" y="245.8" width="117.3" height="28.5" rx="14.3" fill="#D6F2DB" stroke="#1F1F1F" stroke-width="1.6"/>
+<text x="522.7" y="265.1" font-size="14.5" font-weight="700" text-anchor="middle" fill="#1F1F1F">local token</text>
+<rect x="741" y="152" width="248" height="286" rx="3" fill="#000" opacity="0.09"/>
+<path d="M736.5 145.5 L984.2 145.5 L984.6 432.6 L736 432.4Z" fill="#FFFFFF"/>
+<path d="M736.9 146 Q861.4 145 985.2 146.2" fill="none" stroke="#1F1F1F" stroke-width="2.6" stroke-linecap="round"/>
+<path d="M737.1 147.3 Q859.4 145.4 984 146.9" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M984.6 146.5 Q983.8 291.1 982.6 431.6" fill="none" stroke="#1F1F1F" stroke-width="2.6" stroke-linecap="round"/>
+<path d="M982.3 147.1 Q981.9 287.9 984.4 430.3" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M984.9 433.3 Q860.8 433.6 736.9 431.2" fill="none" stroke="#1F1F1F" stroke-width="2.6" stroke-linecap="round"/>
+<path d="M984.9 432.9 Q858.6 430.6 734.8 431" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M737.3 430.9 Q734.9 288.6 735.2 144.6" fill="none" stroke="#1F1F1F" stroke-width="2.6" stroke-linecap="round"/>
+<path d="M734.9 432.4 Q736.9 290.2 737.2 145.3" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<text x="860" y="182" font-size="19.5" font-weight="700" text-anchor="middle" fill="#1F1F1F">Codex Companion</text>
+<text x="860" y="208" font-size="19.5" font-weight="700" text-anchor="middle" fill="#1F1F1F">Daemon</text>
+<text x="860" y="234" font-size="14" font-weight="400" text-anchor="middle" fill="#575550">127.0.0.1:47831/mcp</text>
+<path d="M754.5 249 Q859.8 248.8 965.9 247.1" fill="none" stroke="#1F1F1F" stroke-width="1.4" stroke-linecap="round"/>
+<path d="M754.5 267.1 L769.6 267.2 L769.2 281.6 L753.7 282.1Z" fill="#FFFFFF"/>
+<path d="M754.2 266.7 Q761.7 266.8 768.9 267.2" fill="none" stroke="#1F1F1F" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M754.4 266.8 Q761.3 267.4 769.2 266.7" fill="none" stroke="#1F1F1F" stroke-width="0.9" stroke-linecap="round" opacity="0.62"/>
+<path d="M768.8 266.9 Q769.5 275.1 769.4 282.1" fill="none" stroke="#1F1F1F" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M768.8 266.6 Q769.2 274.2 769.1 282.4" fill="none" stroke="#1F1F1F" stroke-width="0.9" stroke-linecap="round" opacity="0.62"/>
+<path d="M768.8 282.4 Q761 282.4 754.4 281.7" fill="none" stroke="#1F1F1F" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M769 281.6 Q761.7 282 753.8 282.1" fill="none" stroke="#1F1F1F" stroke-width="0.9" stroke-linecap="round" opacity="0.62"/>
+<path d="M753.6 282.3 Q754.3 274.6 754.4 267.2" fill="none" stroke="#1F1F1F" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M754.4 282.4 Q753.6 274 753.6 267.1" fill="none" stroke="#1F1F1F" stroke-width="0.9" stroke-linecap="round" opacity="0.62"/>
+<path d="M756 274.2 Q758 276.9 760.8 279.3" fill="none" stroke="#1F1F1F" stroke-width="2.3" stroke-linecap="round"/>
+<path d="M760.6 279.1 Q765.8 272 769.8 264.9" fill="none" stroke="#1F1F1F" stroke-width="2.3" stroke-linecap="round"/>
+<text x="778" y="280" font-size="14" font-weight="400" text-anchor="start" fill="#1F1F1F">SHA-256 token → profile</text>
+<path d="M754.5 295.9 L768.8 296 L769.7 311.1 L754.6 310.9Z" fill="#FFFFFF"/>
+<path d="M754.2 296.2 Q761.6 295.7 769 295.8" fill="none" stroke="#1F1F1F" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M754.2 296 Q761.5 295.6 768.9 296.3" fill="none" stroke="#1F1F1F" stroke-width="0.9" stroke-linecap="round" opacity="0.62"/>
+<path d="M768.8 296.3 Q768.7 303 768.9 311.1" fill="none" stroke="#1F1F1F" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M769.2 295.6 Q769.5 304 769.4 311.3" fill="none" stroke="#1F1F1F" stroke-width="0.9" stroke-linecap="round" opacity="0.62"/>
+<path d="M769 311.3 Q761.2 310.6 754 310.7" fill="none" stroke="#1F1F1F" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M769 311.4 Q761.4 310.6 754.5 310.9" fill="none" stroke="#1F1F1F" stroke-width="0.9" stroke-linecap="round" opacity="0.62"/>
+<path d="M754.4 311 Q754.3 303.4 754.4 295.6" fill="none" stroke="#1F1F1F" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M754.4 311.1 Q754.5 303.9 753.5 296.3" fill="none" stroke="#1F1F1F" stroke-width="0.9" stroke-linecap="round" opacity="0.62"/>
+<path d="M756.4 302.6 Q758.3 305.4 760.6 307.8" fill="none" stroke="#1F1F1F" stroke-width="2.3" stroke-linecap="round"/>
+<path d="M760.9 308.4 Q765.5 300.6 770.4 294.3" fill="none" stroke="#1F1F1F" stroke-width="2.3" stroke-linecap="round"/>
+<text x="778" y="309" font-size="14" font-weight="400" text-anchor="start" fill="#1F1F1F">Path policy &amp; ownership</text>
+<path d="M754.1 324.7 L768.4 325.6 L768.5 339.3 L754.1 339.6Z" fill="#FFFFFF"/>
+<path d="M754.4 325 Q761.4 325.3 769.4 324.7" fill="none" stroke="#1F1F1F" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M754.5 324.5 Q761.4 324.7 769 325.4" fill="none" stroke="#1F1F1F" stroke-width="0.9" stroke-linecap="round" opacity="0.62"/>
+<path d="M769.5 325 Q768.7 332.3 769.1 339.5" fill="none" stroke="#1F1F1F" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M769.5 325.4 Q769.5 331.9 769 340.3" fill="none" stroke="#1F1F1F" stroke-width="0.9" stroke-linecap="round" opacity="0.62"/>
+<path d="M769 339.7 Q761.7 340 754.5 340.4" fill="none" stroke="#1F1F1F" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M769.2 340 Q761.2 339.8 754.4 340.1" fill="none" stroke="#1F1F1F" stroke-width="0.9" stroke-linecap="round" opacity="0.62"/>
+<path d="M754 339.9 Q754 332.3 754.1 324.9" fill="none" stroke="#1F1F1F" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M754.4 339.6 Q753.5 332.6 754 325.4" fill="none" stroke="#1F1F1F" stroke-width="0.9" stroke-linecap="round" opacity="0.62"/>
+<path d="M756.2 332.2 Q757.7 334.4 760.7 336.8" fill="none" stroke="#1F1F1F" stroke-width="2.3" stroke-linecap="round"/>
+<path d="M760.2 336.6 Q764.8 329.7 770 322.6" fill="none" stroke="#1F1F1F" stroke-width="2.3" stroke-linecap="round"/>
+<text x="778" y="338" font-size="14" font-weight="400" text-anchor="start" fill="#1F1F1F">review: always read-only</text>
+<path d="M754.5 354.5 L768.5 354.6 L768.8 369.4 L753.8 368.8Z" fill="#FFFFFF"/>
+<path d="M753.6 354.1 Q761.5 354 769.4 353.7" fill="none" stroke="#1F1F1F" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M753.7 353.6 Q762 353.4 769.2 354.3" fill="none" stroke="#1F1F1F" stroke-width="0.9" stroke-linecap="round" opacity="0.62"/>
+<path d="M769.3 354.3 Q768.6 362 769.1 368.6" fill="none" stroke="#1F1F1F" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M769 354.4 Q769.3 360.9 768.6 369.1" fill="none" stroke="#1F1F1F" stroke-width="0.9" stroke-linecap="round" opacity="0.62"/>
+<path d="M769.1 369.4 Q761.3 369.2 753.8 368.7" fill="none" stroke="#1F1F1F" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M769.1 369.1 Q761.2 368.4 753.7 368.8" fill="none" stroke="#1F1F1F" stroke-width="0.9" stroke-linecap="round" opacity="0.62"/>
+<path d="M753.8 369.3 Q753.7 361.6 753.7 354.3" fill="none" stroke="#1F1F1F" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M754 368.6 Q754.1 361.2 754.3 354.3" fill="none" stroke="#1F1F1F" stroke-width="0.9" stroke-linecap="round" opacity="0.62"/>
+<path d="M756 361.4 Q758.7 364 760.7 366" fill="none" stroke="#1F1F1F" stroke-width="2.3" stroke-linecap="round"/>
+<path d="M760.6 366.1 Q764.7 358.8 770.1 351.7" fill="none" stroke="#1F1F1F" stroke-width="2.3" stroke-linecap="round"/>
+<text x="778" y="367" font-size="14" font-weight="400" text-anchor="start" fill="#1F1F1F">task: ≤ workspace-write</text>
+<path d="M660.4 218.1 Q697 218.5 734.7 218.6" fill="none" stroke="#1F1F1F" stroke-width="2.4" stroke-linecap="round"/>
+<path d="M660.4 217.9 Q696.9 218.2 734.7 218.1" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M734 218.3 Q728.1 215.7 723.6 212.5" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M734 217.7 Q729.1 220.7 723.2 223.5" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<text x="698" y="206" font-size="12.5" font-weight="700" text-anchor="middle" fill="#575550">Bearer</text>
+<text x="698" y="235" font-size="12.5" font-weight="400" text-anchor="middle" fill="#575550">token</text>
+<path d="M302.8 369.1 Q518.1 370.1 733.1 366.4" fill="none" stroke="#1F1F1F" stroke-width="2.4" stroke-linecap="round"/>
+<path d="M303.4 368.5 Q517.5 369.7 733.2 366.4" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M733.6 368.1 Q728.8 365.4 723.2 362.5" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M734.2 368 Q728.8 370.2 723.1 373.1" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<rect x="346.2" y="356.5" width="343.6" height="23" rx="4" fill="#FAF9F5" stroke="#1F1F1F" stroke-width="1.2" opacity="0.96"/>
+<text x="518" y="372.6" font-size="13" font-weight="700" text-anchor="middle" fill="#1F1F1F">host.docker.internal:47831/mcp + Bearer token</text>
+<path d="M859.6 431.4 Q860.3 460.3 859.9 487.8" fill="none" stroke="#1F1F1F" stroke-width="2.4" stroke-linecap="round"/>
+<path d="M860.1 432.2 Q860.7 460.3 859.5 487.5" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M859.8 488.4 Q863 482.3 864.9 477.3" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M859.8 488.2 Q856.9 483.1 854.7 476.9" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<ellipse cx="864" cy="576" rx="52" ry="13" fill="#000" opacity="0.09"/>
+<path d="M808 504 L808 570 A52 13 0 0 0 912 570 L912 504Z" fill="#FFFFFF"/>
+<path d="M808 504 L808 570 A52 13 0 0 0 836.6 581.1 L836.6 515.1Z" fill="#E2E1DB" opacity="0.45"/>
+<ellipse cx="860.4" cy="503.8" rx="51.5" ry="13" fill="#ECEBE5" stroke="#1F1F1F" stroke-width="2.5"/>
+<path d="M808 570 A52 13 0 0 0 911.6 570" fill="none" stroke="#1F1F1F" stroke-width="2.5"/>
+<ellipse cx="860.1" cy="504.2" rx="51.8" ry="13.3" fill="none" stroke="#1F1F1F" stroke-width="1.1"/>
+<path d="M808.1 570 A52 13 0 0 0 911.4 570" fill="none" stroke="#1F1F1F" stroke-width="1.1"/>
+<path d="M807.5 504.4 Q808.9 536.4 808.2 570.5" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M807.9 503.5 Q807.7 537 807.4 569.9" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M912.1 504 Q912.6 536.5 912.4 569.8" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M912.1 503.8 Q911.8 537.8 911.5 569.7" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<text x="860" y="609" font-size="17" font-weight="700" text-anchor="middle" fill="#1F1F1F">SQLite</text>
+<text x="860" y="629" font-size="13.5" font-weight="400" text-anchor="middle" fill="#575550">jobs · results · artifacts</text>
+<rect x="1035" y="142" width="264" height="134" rx="3" fill="#000" opacity="0.09"/>
+<rect x="1030" y="136" width="264" height="134" fill="#FFFFFF"/>
+<rect x="1030" y="136" width="264" height="36" fill="#D6F2DB"/>
+<path d="M1029.5 173.2 Q1160.7 171.2 1293.8 171.5" fill="none" stroke="#1F1F1F" stroke-width="2" stroke-linecap="round"/>
+<path d="M1030.5 171.4 Q1162.6 171.1 1294.5 170.5" fill="none" stroke="#1F1F1F" stroke-width="1" stroke-linecap="round" opacity="0.62"/>
+<path d="M1029.6 136.1 Q1160.4 138 1292.7 136.2" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M1028.4 137.2 Q1160.2 137.6 1292.9 134.8" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M1293.8 136.3 Q1293 203.4 1293.5 269.3" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M1294.1 136.1 Q1292.9 202 1294.8 271" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M1292.5 268.7 Q1163.4 271.3 1029 270.5" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M1295.5 270.7 Q1161.3 270.1 1030.2 271.3" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M1030.5 269.2 Q1029.6 202.7 1030.3 136.5" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M1029.8 270.1 Q1029.4 203.7 1030.1 135" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<text x="1044" y="160" font-size="16.5" font-weight="700" text-anchor="start" fill="#1F1F1F">local job</text>
+<text x="1282" y="159" font-size="12.5" font-weight="400" text-anchor="end" fill="#575550">codex app-server</text>
+<text x="1044" y="196" font-size="14" font-weight="400" text-anchor="start" fill="#1F1F1F">• CODEX_HOME = ~/.codex</text>
+<text x="1044" y="220" font-size="14" font-weight="400" text-anchor="start" fill="#1F1F1F">• Host paths (--roots optional)</text>
+<text x="1044" y="244" font-size="14" font-weight="400" text-anchor="start" fill="#1F1F1F">• Your own MCPs &amp; plugins</text>
+<rect x="1035" y="302" width="264" height="158" rx="3" fill="#000" opacity="0.09"/>
+<rect x="1030" y="296" width="264" height="158" fill="#FFFFFF"/>
+<rect x="1030" y="296" width="264" height="36" fill="#D4E6FF"/>
+<path d="M1028.9 332.1 Q1163.7 331.1 1293.5 330.6" fill="none" stroke="#1F1F1F" stroke-width="2" stroke-linecap="round"/>
+<path d="M1031.2 331.3 Q1160.8 333.6 1292.5 332.7" fill="none" stroke="#1F1F1F" stroke-width="1" stroke-linecap="round" opacity="0.62"/>
+<path d="M1028.6 295.2 Q1160.7 295.9 1293.3 296.4" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M1029.4 295.5 Q1161.9 296.9 1292.8 294.6" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M1294.4 296.2 Q1295.4 373.9 1294.6 454.3" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M1294.4 296.7 Q1292.7 373.7 1293.3 454" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M1292.8 453.7 Q1160.8 454.6 1029.9 453.8" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M1293 454.1 Q1163 453.3 1030.4 455.3" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M1029.4 453.4 Q1030.9 375.7 1030.7 296" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M1029.2 454.9 Q1029 375.8 1029.8 296.2" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<text x="1044" y="320" font-size="16.5" font-weight="700" text-anchor="start" fill="#1F1F1F">sandboxed job</text>
+<text x="1282" y="319" font-size="12.5" font-weight="400" text-anchor="end" fill="#575550">codex app-server</text>
+<text x="1044" y="356" font-size="14" font-weight="400" text-anchor="start" fill="#1F1F1F">• Isolated CODEX_HOME</text>
+<text x="1044" y="380" font-size="14" font-weight="400" text-anchor="start" fill="#1F1F1F">• Links auth.json only</text>
+<text x="1044" y="404" font-size="14" font-weight="400" text-anchor="start" fill="#1F1F1F">• cwd inside --roots</text>
+<text x="1044" y="428" font-size="14" font-weight="400" text-anchor="start" fill="#1F1F1F">• Allowlisted MCPs (write only)</text>
+<path d="M983.9 204.4 Q1005.4 204.7 1027.4 204.4" fill="none" stroke="#1F1F1F" stroke-width="2.4" stroke-linecap="round"/>
+<path d="M983.8 204.1 Q1005.4 203.9 1027.9 204.1" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M1028.2 203.9 Q1022.5 201.9 1016.8 198.9" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M1028.4 204.4 Q1022.6 206.1 1017.3 209.5" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M983.6 367.7 Q1006.3 367.8 1028 368.3" fill="none" stroke="#1F1F1F" stroke-width="2.4" stroke-linecap="round"/>
+<path d="M983.4 368.2 Q1006 368.4 1027.4 368.5" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M1027.6 367.8 Q1022.8 365.8 1017.6 363" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M1027.6 367.6 Q1022.6 370.9 1017.1 373.3" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<rect x="1035" y="516" width="264" height="174" rx="3" fill="#000" opacity="0.09"/>
+<path d="M1029.8 509.5 L1293.8 509.5 L1293.5 684.2 L1030.2 684.1Z" fill="#FFF8F8"/>
+<path d="M1028.6 511 Q1163 509.3 1293.2 510" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M1029.1 508.9 Q1161 510.3 1294.6 511.1" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M1293.4 510.3 Q1292.9 597.3 1294 683.9" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M1293.6 509.9 Q1294.3 597.3 1294.5 684.1" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M1293.9 683.9 Q1160.6 683.5 1030.8 685.4" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M1294 685.1 Q1160.7 684.4 1029.9 685.4" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M1029.4 683.9 Q1029 595.7 1029.1 510.5" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M1029.8 683.4 Q1030.9 596.9 1029.3 510.7" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M1150 546 L1150 537 A12 12 0 0 1 1174 537 L1174 546" fill="none" stroke="#1F1F1F" stroke-width="3.2" stroke-linecap="round"/>
+<rect x="1147" y="552" width="40" height="29" rx="3" fill="#000" opacity="0.09"/>
+<path d="M1141.7 545.4 L1182.3 546 L1181.5 574.3 L1142.2 575.1Z" fill="#F4B6B6"/>
+<path d="M1142.5 546 Q1162 545.6 1182 545.9" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M1141.7 545.7 Q1161.9 545.6 1181.7 545.9" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M1181.6 546.4 Q1181.4 560.5 1182 575.2" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M1182.5 545.7 Q1181.7 560.8 1182.3 575.2" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M1182.4 575.3 Q1162.3 575.1 1141.8 575.2" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M1181.8 575.3 Q1161.3 575.4 1141.5 574.8" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<path d="M1141.6 575.4 Q1141.9 560.1 1141.5 546" fill="none" stroke="#1F1F1F" stroke-width="2.5" stroke-linecap="round"/>
+<path d="M1142 575.4 Q1142 561 1142.4 546.1" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-linecap="round" opacity="0.62"/>
+<circle cx="1162" cy="558" r="4" fill="#1F1F1F"/>
+<path d="M1161.9 559.8 Q1162.2 563.7 1161.6 566.9" fill="none" stroke="#1F1F1F" stroke-width="2.8" stroke-linecap="round"/>
+<text x="1162" y="604" font-size="16.5" font-weight="700" text-anchor="middle" fill="#1F1F1F">~/.codex/auth.json</text>
+<text x="1162" y="630" font-size="13.5" font-weight="400" text-anchor="middle" fill="#575550">Read only by codex</text>
+<text x="1162" y="650" font-size="13.5" font-weight="400" text-anchor="middle" fill="#575550">processes on the host</text>
+<path d="M1162.5 453.7 Q1161.6 481.4 1162.6 507.4" fill="none" stroke="#1F1F1F" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="6 5"/>
+<path d="M1161.5 454.2 Q1162.8 481.1 1162.1 508.1" fill="none" stroke="#1F1F1F" stroke-width="1.1" stroke-linecap="round" stroke-dasharray="6 5" opacity="0.62"/>
+<path d="M1162.1 507.8 Q1164.2 502.5 1167.4 497.1" fill="none" stroke="#1F1F1F" stroke-width="2.3" stroke-linecap="round"/>
+<path d="M1162 508.4 Q1159.3 502.5 1156.5 496.8" fill="none" stroke="#1F1F1F" stroke-width="2.3" stroke-linecap="round"/>
+<path d="M1293.6 204.4 Q1304.4 204.4 1315.8 203.7" fill="none" stroke="#1F1F1F" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="6 5"/>
+<path d="M1294.2 204.1 Q1305.1 203.4 1316 204.2" fill="none" stroke="#1F1F1F" stroke-width="1.1" stroke-linecap="round" stroke-dasharray="6 5" opacity="0.62"/>
+<path d="M1316.7 202.7 Q1314.6 401.1 1315.3 595" fill="none" stroke="#1F1F1F" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="6 5"/>
+<path d="M1317 202.8 Q1315 400.8 1317.4 597.4" fill="none" stroke="#1F1F1F" stroke-width="1.1" stroke-linecap="round" stroke-dasharray="6 5" opacity="0.62"/>
+<path d="M1316.2 595.8 Q1306.2 596.2 1295.7 596.3" fill="none" stroke="#1F1F1F" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="6 5"/>
+<path d="M1316 595.9 Q1305.9 595.5 1296.3 595.9" fill="none" stroke="#1F1F1F" stroke-width="1.1" stroke-linecap="round" stroke-dasharray="6 5" opacity="0.62"/>
+<path d="M1296.3 596.4 Q1301.3 598.4 1307 601.3" fill="none" stroke="#1F1F1F" stroke-width="2.3" stroke-linecap="round"/>
+<path d="M1295.8 595.8 Q1301 593.7 1306.6 591.3" fill="none" stroke="#1F1F1F" stroke-width="2.3" stroke-linecap="round"/>
+<rect x="453" y="572" width="224" height="76" rx="3" fill="#000" opacity="0.09"/>
+<path d="M448.4 566.1 L671.5 566.6 L672.5 641.5 L447.9 642.6Z" fill="#FFFFFF"/>
+<path d="M448 567.4 Q559.9 567.3 671.8 566.7" fill="none" stroke="#1F1F1F" stroke-width="2.2" stroke-linecap="round"/>
+<path d="M447.4 567.3 Q558.8 566.4 672.7 566.3" fill="none" stroke="#1F1F1F" stroke-width="1.1" stroke-linecap="round" opacity="0.62"/>
+<path d="M671.5 565.5 Q671.3 603.7 672.2 641.7" fill="none" stroke="#1F1F1F" stroke-width="2.2" stroke-linecap="round"/>
+<path d="M672.6 566.3 Q671.3 604.9 671.8 641.6" fill="none" stroke="#1F1F1F" stroke-width="1.1" stroke-linecap="round" opacity="0.62"/>
+<path d="M672.9 640.9 Q560.3 641.1 447.2 641.5" fill="none" stroke="#1F1F1F" stroke-width="2.2" stroke-linecap="round"/>
+<path d="M671.1 642.7 Q558.4 642.9 449.3 641.9" fill="none" stroke="#1F1F1F" stroke-width="1.1" stroke-linecap="round" opacity="0.62"/>
+<path d="M447.8 642.1 Q448.6 604.2 447.3 565.9" fill="none" stroke="#1F1F1F" stroke-width="2.2" stroke-linecap="round"/>
+<path d="M448.4 642.6 Q447.5 604.2 448 566.4" fill="none" stroke="#1F1F1F" stroke-width="1.1" stroke-linecap="round" opacity="0.62"/>
+<path d="M468.8 592.8 L481.8 592.8 L486 597.9 L511.3 597.9 L511.3 620.6 L468.8 620.6Z" fill="#000" opacity="0.09"/>
+<path d="M464.8 590.3 L480.1 590.3 L485.2 596.2 L507.3 596.2 L507.3 616.6 L464.8 616.6Z" fill="#E5E3DC" stroke="#1F1F1F" stroke-width="2.2" stroke-linejoin="round"/>
+<path d="M466.3 600.8 Q486.7 600.3 505.8 600.8" fill="none" stroke="#1F1F1F" stroke-width="1.5" stroke-linecap="round"/>
+<text x="520" y="602" font-size="15.5" font-weight="700" text-anchor="start" fill="#1F1F1F">Allowed Workspace</text>
+<text x="520" y="624" font-size="13" font-weight="400" text-anchor="start" fill="#575550">host root</text>
+<path d="M284.8 605.1 Q364.9 603.3 445.4 604.4" fill="none" stroke="#1F1F1F" stroke-width="2.1" stroke-linecap="round" stroke-dasharray="6 5"/>
+<path d="M284.8 603.2 Q365.7 603.5 447 604" fill="none" stroke="#1F1F1F" stroke-width="1" stroke-linecap="round" stroke-dasharray="6 5" opacity="0.62"/>
+<path d="M445.8 604.3 Q440 601 435 598.8" fill="none" stroke="#1F1F1F" stroke-width="2.2" stroke-linecap="round"/>
+<path d="M445.8 604 Q440.3 607 434.9 609.4" fill="none" stroke="#1F1F1F" stroke-width="2.2" stroke-linecap="round"/>
+<path d="M284 604.2 Q289.2 606.5 295.1 609.2" fill="none" stroke="#1F1F1F" stroke-width="2.2" stroke-linecap="round"/>
+<path d="M284.4 604.4 Q289.4 601.2 295 599" fill="none" stroke="#1F1F1F" stroke-width="2.2" stroke-linecap="round"/>
+<rect x="342.5" y="592.8" width="51" height="22.5" rx="4" fill="#FAF9F5" stroke="#1F1F1F" stroke-width="1.2" opacity="0.96"/>
+<text x="368" y="608.4" font-size="12.5" font-weight="700" text-anchor="middle" fill="#575550">mount</text>
+<g transform="rotate(-1.8 568 474)">
+<rect x="453" y="419" width="240" height="124" fill="#000" opacity="0.14"/>
+<rect x="448" y="412" width="240" height="124" fill="#FFF3A1"/>
+<rect x="448" y="528" width="240" height="8" fill="#E9DA78" opacity="0.55"/>
+<path d="M448.1 410.7 Q566.6 413.5 688.8 412.7" fill="none" stroke="#1F1F1F" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M447.3 413.3 Q568.7 411.2 687.2 413.4" fill="none" stroke="#1F1F1F" stroke-width="0.9" stroke-linecap="round" opacity="0.62"/>
+<path d="M687.1 411.1 Q687 474 687.4 536.7" fill="none" stroke="#1F1F1F" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M688.7 412.5 Q686.9 473 687.4 536" fill="none" stroke="#1F1F1F" stroke-width="0.9" stroke-linecap="round" opacity="0.62"/>
+<path d="M688.5 535.6 Q569.7 537.3 448.2 536.2" fill="none" stroke="#1F1F1F" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M688.2 536.9 Q568.4 537.6 449.3 536.4" fill="none" stroke="#1F1F1F" stroke-width="0.9" stroke-linecap="round" opacity="0.62"/>
+<path d="M448 535.8 Q448.3 474 447.6 412.1" fill="none" stroke="#1F1F1F" stroke-width="1.8" stroke-linecap="round"/>
+<path d="M448.4 536.1 Q447.7 474.1 447.1 411.3" fill="none" stroke="#1F1F1F" stroke-width="0.9" stroke-linecap="round" opacity="0.62"/>
+<path d="M569.8 419.9 Q567.4 424.9 565.7 429.9" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round"/>
+<circle cx="572" cy="415" r="6.5" fill="#7D8690" stroke="#1F1F1F" stroke-width="1.8"/>
+<circle cx="570" cy="413" r="2" fill="#FFFFFF" opacity="0.75"/>
+<text x="568" y="444" font-size="13.5" font-weight="700" text-anchor="middle" fill="#1F1F1F">Note: sandboxed limits</text>
+<text x="568" y="463" font-size="13.5" font-weight="700" text-anchor="middle" fill="#1F1F1F">where Codex runs &amp; writes,</text>
+<text x="568" y="482" font-size="13.5" font-weight="700" text-anchor="middle" fill="#1F1F1F">not necessarily what</text>
+<text x="568" y="501" font-size="13.5" font-weight="700" text-anchor="middle" fill="#1F1F1F">it can read.</text>
+</g>
+</g>
+<rect x="1.5" y="1.5" width="1357" height="747" rx="10" fill="none" stroke="#1F1F1F" stroke-width="2.6"/>
+</svg>

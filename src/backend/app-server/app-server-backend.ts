@@ -19,6 +19,7 @@ import type {
   CodexOperation
 } from "../codex-backend.js";
 import { ensureIsolatedCodexHome } from "./isolated-codex-home.js";
+import { linkSharedSkills } from "./shared-skills.js";
 import { CompanionError } from "../../errors.js";
 
 type VendorAuthStatus = {
@@ -121,6 +122,8 @@ export type AppServerBackendOptions = {
   hostCodexHome?: string;
   runtimeCodexHome?: string;
   runtimeHome?: string;
+  // Directories of host skills that the isolated Codex loads as its user's own.
+  sharedSkillRoots?: string[];
 };
 
 export class AppServerBackend implements CodexBackend {
@@ -131,6 +134,7 @@ export class AppServerBackend implements CodexBackend {
   readonly #hostCodexHome: string;
   readonly #runtimeCodexHome: string;
   readonly #runtimeHome: string;
+  readonly #sharedSkillRoots: string[];
   #vendorModule?: Promise<VendorCodexModule>;
   #vendorAppServer?: Promise<VendorAppServerModule>;
 
@@ -148,6 +152,7 @@ export class AppServerBackend implements CodexBackend {
     this.#runtimeHome = path.resolve(
       options.runtimeHome ?? path.join(path.dirname(this.#runtimeCodexHome), "runtime-home")
     );
+    this.#sharedSkillRoots = (options.sharedSkillRoots ?? []).map((root) => path.resolve(root));
   }
 
   async probe(options: { codexHome?: CodexHome } = {}): Promise<BackendProbe> {
@@ -221,7 +226,7 @@ export class AppServerBackend implements CodexBackend {
       prompt: request.prompt,
       sandbox: request.readOnly ? "read-only" : "workspace-write",
       persistThread: true,
-      env: this.#codexEnv(request.codexHome),
+      env: this.#codexEnv(request.codexHome, request.mcpServers),
       ...(request.resumeThreadId ? { resumeThreadId: request.resumeThreadId } : {}),
       ...(request.model ? { model: request.model } : {}),
       ...(request.effort ? { effort: request.effort } : {}),
@@ -269,6 +274,9 @@ export class AppServerBackend implements CodexBackend {
     if (offered.detail) unchecked.push(offered.detail);
     const downstream = home === "isolated" ? await this.#enabledDownstream(env) : {};
     if (downstream.detail) unchecked.push(downstream.detail);
+    if (home === "isolated" && downstream.names && downstream.apps === undefined) {
+      unchecked.push("Codex did not report its features, so whether it adds the apps of the account could not be checked.");
+    }
     return {
       ...(offered.methods
         ? {
@@ -279,6 +287,8 @@ export class AppServerBackend implements CodexBackend {
           }
         : {}),
       ...(downstream.names ? { enabledDownstream: downstream.names } : {}),
+      ...(downstream.apps ? { appsSwitchedOn: true as const } : {}),
+      ...(downstream.defined ? { mcpServers: downstream.defined } : {}),
       ...(unchecked.length > 0 ? { unchecked } : {})
     };
   }
@@ -324,7 +334,9 @@ export class AppServerBackend implements CodexBackend {
    * read from an App Server started the way a job starts it. The settings a job's App Server is
    * started with are meant to switch them all off; this checks that Codex did so.
    */
-  async #enabledDownstream(env: NodeJS.ProcessEnv): Promise<{ names?: string[]; detail?: string }> {
+  async #enabledDownstream(
+    env: NodeJS.ProcessEnv
+  ): Promise<{ names?: string[]; defined?: string[]; apps?: boolean; detail?: string }> {
     let client: Awaited<ReturnType<VendorAppServerModule["CodexAppServerClient"]["connect"]>> | undefined;
     try {
       const { CodexAppServerClient } = await this.#loadVendorAppServer();
@@ -336,7 +348,12 @@ export class AppServerBackend implements CodexBackend {
         return { detail: "Codex did not report its MCP servers, so the isolated home could not be checked." };
       }
       return {
-        names: [...switchedOn(config.mcp_servers, "MCP server"), ...switchedOn(config.plugins, "plugin")]
+        names: [...switchedOn(config.mcp_servers, "MCP server"), ...switchedOn(config.plugins, "plugin")],
+        // Signed in, Codex adds an MCP server of its own for the apps of the account, which no
+        // mcp_servers entry names. Only the feature switch keeps it out. Codex 0.144.1 and 0.172.0
+        // report the switch once it is given; one that reports no features at all says nothing.
+        ...(isRecord(config.features) ? { apps: config.features.apps !== false } : {}),
+        defined: isRecord(config.mcp_servers) ? Object.keys(config.mcp_servers) : []
       };
     } catch (error) {
       return {
@@ -377,11 +394,14 @@ export class AppServerBackend implements CodexBackend {
     };
   }
 
-  #codexEnv(home: CodexHome = "isolated"): NodeJS.ProcessEnv {
+  #codexEnv(home: CodexHome = "isolated", mcpServers: readonly string[] = []): NodeJS.ProcessEnv {
     // The host's own Codex, as the host user would run it. The home is named outright so that
     // the run does not depend on what the daemon happened to inherit.
     if (home === "host") return { ...this.#env, CODEX_HOME: this.#hostCodexHome };
-    return this.#isolatedEnv();
+    const env = this.#isolatedEnv();
+    // The vendored client turns these into `-c mcp_servers.<name>.enabled=true`, after the
+    // settings that switch every downstream server off.
+    return mcpServers.length > 0 ? { ...env, CODEX_COMPANION_ENABLE_MCP_SERVERS: mcpServers.join(",") } : env;
   }
 
   #isolatedEnv(): NodeJS.ProcessEnv {
@@ -389,6 +409,12 @@ export class AppServerBackend implements CodexBackend {
       hostCodexHome: this.#hostCodexHome,
       runtimeCodexHome: this.#runtimeCodexHome
     });
+    try {
+      linkSharedSkills(this.#runtimeHome, this.#sharedSkillRoots);
+    } catch (error) {
+      // Shared skills are a convenience: a job runs without them rather than not at all.
+      console.error(`Shared skills were not linked: ${error instanceof Error ? error.message : String(error)}`);
+    }
     return {
       ...this.#env,
       HOME: this.#runtimeHome,
