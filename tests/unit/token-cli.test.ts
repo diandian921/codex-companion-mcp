@@ -14,7 +14,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { TokenAuthenticator } from "../../src/auth/token-authenticator.js";
-import { hashToken, parseProfile } from "../../src/auth/token-authenticator.js";
+import { hashToken, parseMcpServers, parseProfile } from "../../src/auth/token-authenticator.js";
 import { JobStore } from "../../src/jobs/job-store.js";
 import {
   ensureClientToken,
@@ -282,4 +282,55 @@ test("rotating a revoked client never makes its revoked token valid, not even be
   t.after(() => store.close());
   const authenticator = new TokenAuthenticator(store.listClients());
   assert.equal(authenticator.authenticate(`Bearer ${readFileSync(tokenFile, "utf8").trim()}`)?.clientId, "cc");
+});
+
+test("MCP server names are plain config keys, given once each", () => {
+  assert.deepEqual(parseMcpServers("docs, search-2,docs,,my_server"), ["docs", "search-2", "my_server"]);
+  for (const list of ["a.b", "a b", "$(touch x)", "a=b", "x".repeat(65)]) {
+    assert.throws(() => parseMcpServers(list), /Invalid MCP server name/);
+  }
+});
+
+test("a sandboxed client keeps the MCP servers it was given; install keeps them, a rotation names them again", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-token-mcp-"));
+  removeAfterTests(root);
+  const tokenFile = path.join(root, "config", "token");
+  const servers = () => {
+    const store = new JobStore(path.join(root, "jobs.sqlite3"));
+    try {
+      return store.listClients().find((record) => record.clientId === "cc")?.mcpServers;
+    } finally {
+      store.close();
+    }
+  };
+  generateClientToken({ clientId: "cc", stateRoot: root, tokenFile, mcpServers: ["docs", "search"] });
+  assert.deepEqual(servers(), ["docs", "search"]);
+
+  // `install` names no MCP servers when it repairs its clients: neither keeping the token nor
+  // writing a new one takes them away.
+  assert.equal(ensureClientToken({ clientId: "cc", stateRoot: root, tokenFile }).rotated, false);
+  assert.deepEqual(servers(), ["docs", "search"]);
+  rmSync(tokenFile);
+  assert.equal(ensureClientToken({ clientId: "cc", stateRoot: root, tokenFile }).rotated, true);
+  assert.deepEqual(servers(), ["docs", "search"]);
+
+  // Like capabilities, a rotation says everything the client has.
+  generateClientToken({ clientId: "cc", stateRoot: root, tokenFile, mcpServers: ["docs"] });
+  assert.deepEqual(servers(), ["docs"]);
+  generateClientToken({ clientId: "cc", stateRoot: root, tokenFile });
+  assert.equal(servers(), undefined);
+  t.diagnostic("rotation without MCP servers leaves none");
+});
+
+test("a local client is given no MCP server list: its Codex already has the host's", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "companion-token-mcp-local-"));
+  removeAfterTests(root);
+  assert.throws(
+    () => generateClientToken({
+      clientId: "mine", stateRoot: root, tokenFile: path.join(root, "token"), profile: "local", mcpServers: ["docs"]
+    }),
+    /local client already uses the host's own MCP servers/
+  );
+  assert.equal(existsSync(path.join(root, "token")), false);
+  t.diagnostic("refused before anything was written");
 });

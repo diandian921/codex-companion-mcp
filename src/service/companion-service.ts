@@ -5,7 +5,7 @@ import type {
   BackendReviewRequest,
   BackendTaskRequest
 } from "../backend/codex-backend.js";
-import type { ReadinessGate } from "../backend/readiness-gate.js";
+import { mcpServerProblem, type ReadinessGate } from "../backend/readiness-gate.js";
 import { JobScheduler } from "../jobs/job-scheduler.js";
 import type { JobExecutor } from "../jobs/job-scheduler.js";
 import { JobStore, type JobEvent, type JobRecord, type JobStatus, type JobTool } from "../jobs/job-store.js";
@@ -44,7 +44,10 @@ export class CompanionService {
   readonly #hostPolicy = new HostPathPolicy();
   // What each configured client may reach: the policy that places its paths, the host
   // directories it is limited to (none: no limit beyond the policy), and its jobs' Codex home.
-  readonly #clients = new Map<string, { policy: PathPolicy; roots: string[] | undefined; codexHome: CodexHome }>();
+  readonly #clients = new Map<
+    string,
+    { policy: PathPolicy; roots: string[] | undefined; codexHome: CodexHome; mcpServers: string[] }
+  >();
   readonly #backgroundTasks = new Set<Promise<void>>();
   #started = false;
 
@@ -108,7 +111,7 @@ export class CompanionService {
     };
     const executor = options.executor ?? inlineExecutor;
     const guardedExecutor: JobExecutor = async (job, signal, progress) => {
-      const input = job.input as { cwd?: unknown; codexHome?: unknown } | undefined;
+      const input = job.input as { cwd?: unknown; codexHome?: unknown; mcpServers?: unknown } | undefined;
       const inputCwd = input?.cwd;
       // The job says which kind of client queued it, so that it is checked the same way after
       // a restart, before its client has made another request.
@@ -119,8 +122,18 @@ export class CompanionService {
       if (options.readinessFor) {
         try {
           const home = input?.codexHome === "host" ? "host" : "isolated";
-          await options.readinessFor(home).requireReady(job.tool === "review" ? "review" : "full", signal);
+          const readiness = options.readinessFor(home);
+          const state = await readiness.requireReady(job.tool === "review" ? "review" : "full", signal);
           signal.throwIfAborted();
+          const mcpServers = Array.isArray(input?.mcpServers) ? input.mcpServers : [];
+          if (mcpServerProblem(state.contract, mcpServers)) {
+            // What the home defines may have changed since Codex was last asked, as it does when an
+            // operator adds a server and then gives a client a token naming it.
+            const fresh = await readiness.probe({ force: true });
+            signal.throwIfAborted();
+            const problem = mcpServerProblem(fresh.contract, mcpServers);
+            if (problem) throw new CompanionError("CODEX_INCOMPATIBLE", problem);
+          }
         } catch (error) {
           if (job.tool === "transfer") await this.#cleanupTransfer(job).catch(() => undefined);
           throw error;
@@ -147,21 +160,24 @@ export class CompanionService {
     clientId: string,
     allowedRoots: string[],
     maxActiveJobs: number,
-    profile: ClientProfile = "sandboxed"
+    profile: ClientProfile = "sandboxed",
+    mcpServers: string[] = []
   ): void {
     if (profile === "local") {
       const roots = allowedRoots.map((root) => this.#hostPolicy.resolve(root));
       this.#clients.set(clientId, {
         policy: this.#hostPolicy,
         roots: roots.length > 0 ? roots : undefined,
-        codexHome: "host"
+        codexHome: "host",
+        mcpServers: []
       });
     } else {
       if (allowedRoots.length === 0) throw new Error("Client must have at least one allowed root.");
       this.#clients.set(clientId, {
         policy: this.#policy,
         roots: allowedRoots.map((root) => this.#policy.resolve(root)),
-        codexHome: "isolated"
+        codexHome: "isolated",
+        mcpServers: [...mcpServers]
       });
     }
     this.#scheduler.setClientLimit(clientId, maxActiveJobs);
@@ -523,6 +539,14 @@ export class CompanionService {
     return this.#clients.get(clientId)?.codexHome === "host" ? { codexHome: "host" } : {};
   }
 
+  // The MCP servers a job of this client switches on. They run on the host as its user, outside
+  // the sandbox Codex gives the turn, so only a job that may write gets them: a read-only one
+  // stays read-only.
+  #mcpServersOf(clientId: string): { mcpServers?: string[] } {
+    const names = this.#clients.get(clientId)?.mcpServers ?? [];
+    return names.length > 0 ? { mcpServers: [...names] } : {};
+  }
+
   #locateClientPath(clientId: string, requested: string): { hostPath: string; clientPath: string } {
     const client = this.#clients.get(clientId);
     const roots = client?.roots;
@@ -571,7 +595,8 @@ export class CompanionService {
         ...(input.resumeThreadId ? { resumeThreadId: input.resumeThreadId } : {}),
         ...(input.model ? { model: input.model } : {}),
         ...(input.effort ? { effort: input.effort } : {}),
-        ...this.#homeOf(ownerClientId)
+        ...this.#homeOf(ownerClientId),
+        ...(tool !== "adversarial_review" && input.readOnly !== true ? this.#mcpServersOf(ownerClientId) : {})
       }
     });
     this.#scheduler.enqueue(job.jobId);

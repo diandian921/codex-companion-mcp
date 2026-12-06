@@ -38,7 +38,8 @@ export function startDaemon(env: NodeJS.ProcessEnv = process.env, options: { onI
       env,
       hostCodexHome: config.hostCodexHome,
       runtimeCodexHome: path.join(stateRoot, "codex-home"),
-      runtimeHome: path.join(stateRoot, "runtime-home")
+      runtimeHome: path.join(stateRoot, "runtime-home"),
+      sharedSkillRoots: config.sharedSkillRoots
     });
     // Whether Codex is ready is found out in a worker: doing so starts Codex synchronously.
     const workerEntry = path.join(projectRoot, "dist", "jobs", "worker-main.js");
@@ -47,7 +48,8 @@ export function startDaemon(env: NodeJS.ProcessEnv = process.env, options: { onI
       probeCwd: hostRoot,
       hostCodexHome: config.hostCodexHome,
       runtimeCodexHome: path.join(stateRoot, "codex-home"),
-      runtimeHome: path.join(stateRoot, "runtime-home")
+      runtimeHome: path.join(stateRoot, "runtime-home"),
+      sharedSkillRoots: config.sharedSkillRoots
     };
     const probes = createWorkerProbe({ workerEntry, backend: workerBackend, env });
     cleanupOnFailure.push(() => probes.close());
@@ -162,6 +164,7 @@ export function startDaemon(env: NodeJS.ProcessEnv = process.env, options: { onI
           clientId: client.clientId,
           capabilities: client.capabilities ?? [],
           maxActiveJobs: client.maxActiveJobs ?? 1,
+          ...(profile === "sandboxed" && client.mcpServers?.length ? { mcpServers: client.mcpServers } : {}),
           statusMaxWaitMs: config.statusMaxWaitMs,
           ...(catalog ? { skills: catalog } : {})
         });

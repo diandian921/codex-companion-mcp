@@ -23,12 +23,34 @@ export function contractProblem(contract: BackendContract | undefined, operation
     return (
       `The isolated Codex home still has ${contract.enabledDownstream.join(", ")} switched on, ` +
       "which its jobs must not load; Codex did not apply the settings that switch them off. " +
-      "Remove them from the isolated home's config.toml."
+      "In the isolated home's config.toml, remove them or set `enabled = false`: a client's " +
+      "jobs switch on only the MCP servers its token names."
+    );
+  }
+  if (contract?.appsSwitchedOn) {
+    return (
+      "The isolated Codex still adds the MCP server for the apps of the signed-in account: it did " +
+      "not apply `-c features.apps=false`. Use a Codex version that does (0.144.1 and 0.172.0 do)."
     );
   }
   const missing = contract?.missingMethods?.[operation] ?? [];
   if (missing.length > 0) return `This Codex lacks app-server methods the gateway calls: ${missing.join(", ")}.`;
   return undefined;
+}
+
+/**
+ * Why a job cannot switch on `names`, if it cannot: Codex will not start when told to switch on
+ * an MCP server the home does not define. Without a list of what is defined, nothing is said.
+ */
+export function mcpServerProblem(contract: BackendContract | undefined, names: readonly unknown[]): string | undefined {
+  if (names.length === 0 || !contract?.mcpServers) return undefined;
+  const defined = new Set(contract.mcpServers);
+  const missing = names.filter((name) => typeof name !== "string" || !defined.has(name));
+  if (missing.length === 0) return undefined;
+  return (
+    `This client may use MCP servers the isolated Codex home does not define: ${missing.join(", ")}. ` +
+    "Define them in its config.toml with `enabled = false`, or give the client a token without them."
+  );
 }
 
 /** What an operator should know about the contract check that stops nothing by itself. */

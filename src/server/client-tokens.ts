@@ -19,6 +19,9 @@ export type ClientTokenOptions = {
   allowedRoots?: string[];
   maxActiveJobs?: number;
   profile?: ClientProfile;
+  // The isolated home's MCP servers that the client's write jobs switch on. Creating or
+  // rotating a token without them leaves the client none; repairing one keeps what it had.
+  mcpServers?: string[];
   // The host directory shared with sandboxed clients. A local client's token may not be
   // written inside it.
   workspaceRoot?: string;
@@ -32,11 +35,12 @@ type ResolvedClientTokenOptions = {
   allowedRoots: string[];
   maxActiveJobs: number;
   profile: ClientProfile;
+  mcpServers: string[];
 };
 
 export function generateClientToken(options: ClientTokenOptions): { clientId: string; tokenFile: string } {
   const resolved = resolveClientTokenOptions(options);
-  const { clientId, stateRoot, tokenFile, capabilities, allowedRoots, maxActiveJobs, profile } = resolved;
+  const { clientId, stateRoot, tokenFile, capabilities, allowedRoots, maxActiveJobs, profile, mcpServers } = resolved;
   prepareTokenDirectories(resolved);
   const token = randomBytes(32).toString("base64url");
   const stagedTokenFile = stageTokenWrite(tokenFile, `${token}\n`);
@@ -55,7 +59,8 @@ export function generateClientToken(options: ClientTokenOptions): { clientId: st
       capabilities,
       allowedRoots,
       maxActiveJobs,
-      profile
+      profile,
+      mcpServers
     };
     // During a rotation both hashes are accepted. If the process stops after either durable
     // step, the token currently present on disk still authenticates. A revoked token is not
@@ -95,13 +100,18 @@ export function ensureClientToken(
   options: ClientTokenOptions,
   { keepRevoked = false }: { keepRevoked?: boolean } = {}
 ): { clientId: string; tokenFile: string; rotated: boolean; revoked?: true } {
-  const resolved = resolveClientTokenOptions(options);
+  let resolved = resolveClientTokenOptions(options);
   prepareTokenDirectories(resolved);
   const store = new JobStore(path.join(resolved.stateRoot, "jobs.sqlite3"));
   let usable = false;
   try {
     let record = store.listClients().find((candidate) => candidate.clientId === resolved.clientId);
     record = reconcilePendingRotation(store, record, resolved.tokenFile);
+    // `install` repairs its clients with no say about their MCP servers; what the operator
+    // granted them stays, whether the token is kept or written again.
+    if (options.mcpServers === undefined && record?.mcpServers?.length) {
+      resolved = { ...resolved, mcpServers: record.mcpServers };
+    }
     if (keepRevoked && record && !record.enabled) {
       return { clientId: resolved.clientId, tokenFile: resolved.tokenFile, rotated: false, revoked: true };
     }
@@ -115,6 +125,7 @@ export function ensureClientToken(
         allowedRoots: resolved.allowedRoots,
         maxActiveJobs: resolved.maxActiveJobs,
         profile: resolved.profile,
+        mcpServers: resolved.mcpServers,
         enabled: true
       };
       if (!samePolicy(record, desired)) store.upsertClient(desired);
@@ -138,6 +149,12 @@ function resolveClientTokenOptions(options: ClientTokenOptions): ResolvedClientT
   const allowedRoots = [...new Set(options.allowedRoots ?? (profile === "local" ? [] : ["/workspace"]))];
   const maxActiveJobs = options.maxActiveJobs ?? 1;
   if (profile !== "local" && allowedRoots.length === 0) throw new Error("At least one allowed root is required.");
+  const mcpServers = [...new Set(options.mcpServers ?? [])];
+  // A local client's Codex is the host's own and already loads every MCP server configured
+  // there; a list would suggest a limit that does not exist.
+  if (profile === "local" && mcpServers.length > 0) {
+    throw new Error("A local client already uses the host's own MCP servers; --mcp-servers is for sandboxed clients.");
+  }
   // The token of a local client opens every host directory. Kept inside the workspace, it
   // could be read by the sandboxed clients that the workspace is shared with.
   if (profile === "local" && options.workspaceRoot && isInside(options.workspaceRoot, tokenFile)) {
@@ -149,7 +166,7 @@ function resolveClientTokenOptions(options: ClientTokenOptions): ResolvedClientT
   if (!Number.isInteger(maxActiveJobs) || maxActiveJobs < 1 || maxActiveJobs > 2) {
     throw new Error("maxActiveJobs must be 1 or 2.");
   }
-  return { clientId: options.clientId, stateRoot, tokenFile, capabilities, allowedRoots, maxActiveJobs, profile };
+  return { clientId: options.clientId, stateRoot, tokenFile, capabilities, allowedRoots, maxActiveJobs, profile, mcpServers };
 }
 
 /**
@@ -247,5 +264,6 @@ function samePolicy(
   return left.enabled === right.enabled &&
     left.maxActiveJobs === right.maxActiveJobs &&
     JSON.stringify(left.capabilities ?? []) === JSON.stringify(right.capabilities ?? []) &&
-    JSON.stringify(left.allowedRoots ?? []) === JSON.stringify(right.allowedRoots ?? []);
+    JSON.stringify(left.allowedRoots ?? []) === JSON.stringify(right.allowedRoots ?? []) &&
+    JSON.stringify(left.mcpServers ?? []) === JSON.stringify(right.mcpServers ?? []);
 }

@@ -212,8 +212,9 @@ review / task → jobId → status（阻塞并推送进度）→ result → 汇�
 | | `sandboxed` | `local` |
 |---|---|---|
 | Codex 主目录 | daemon 自己的 `~/.codex-companion/codex-home`，只软链宿主的 `auth.json` | 你自己的 `~/.codex` |
-| 你配置的 MCP server 和插件 | 不加载。隔离主目录里若有仍启用的，daemon 拒绝启动 Codex | 加载 |
-| 本机安装的 skill（`~/.codex/skills`、`~/.agents/skills`） | 不加载：`CODEX_HOME` 和 `HOME` 都指向 daemon 自己的目录 | 加载 |
+| MCP server | 只有 token 里点名、并[在隔离主目录里定义过](#让容器客户端用上-skill-和-mcp)的，而且只在可写的作业里 | 你配置的全部 |
+| 插件，以及你 ChatGPT 账号里的应用（`codex_apps`） | 不加载。Codex 若仍会加载其中任何一个，daemon 拒绝启动它 | 加载 |
+| 本机安装的 skill（`~/.codex/skills`、`~/.agents/skills`） | 只有 `CODEX_COMPANION_SHARED_SKILLS` 所列目录里的；默认没有 | 加载 |
 | 仓库里的 skill（项目内 `.agents/skills`） | 加载 | 加载 |
 | Codex 内置的系统 skill | 加载 | 加载 |
 | 项目里的 `.codex/config.toml` | 不加载：隔离主目录不信任任何项目 | 按你自己的信任设置 |
@@ -223,6 +224,44 @@ review / task → jobId → status（阻塞并推送进度）→ result → 汇�
 skills 扩展（`io.modelcontextprotocol/skills`）提供同一份 `delegate-to-codex` 指引。已装插件的
 Claude Code 不要加这项能力，否则会看到两份相同的 skill。daemon 启动时读取一次 `skills/`：其中
 任何一个 skill 不合规就整体不提供，并在日志里写明原因；改动这些文件后需重启 daemon。
+
+### 让容器客户端用上 skill 和 MCP
+
+**skill** 是说明文字，附带的脚本也在作业的 Codex 沙箱里运行。可以把整个目录共享给所有 sandboxed
+客户端：
+
+```bash
+CODEX_COMPANION_SHARED_SKILLS="$HOME/.agents/skills" node dist/cli/main.js install
+```
+
+`install` 从运行它的 shell 里读取这个设置，所以每次运行 `install`（包括升级时）都要带上它，否则这些
+链接会被删掉。这些目录里的每个 skill（含 `SKILL.md` 的子目录，点开头的跳过）都会被链接到
+`~/.codex-companion/runtime-home/.agents/skills`，隔离的 Codex 从这里读取用户 skill。每个作业启动时
+都会同步这些链接，所以之后新装的 skill 不用重启就能用上。多个目录里有同名 skill 时，以先列出的为准。
+
+**MCP server** 以你的用户身份在宿主上运行，不在 Codex 给这轮对话的沙箱里，并且带着它配置里的凭据。
+所以每个客户端只能用到它的 token 点名的那些：
+
+1. 在隔离主目录 `~/.codex-companion/codex-home/config.toml` 里定义这个 server，并把它关掉。作业只带
+   少量环境变量，server 需要的变量写进它的 `env`：
+
+   ```toml
+   [mcp_servers.docs]
+   command = "npx"
+   args = ["-y", "@example/docs-mcp"]
+   env = { DOCS_API_KEY = "..." }
+   enabled = false
+   ```
+
+2. 在客户端的 token 里点名它，然后按[第 2 步](#2-把-cc-token-写进容器)把新 token 复制进容器：
+
+   ```bash
+   node dist/cli/main.js token rotate cc ~/.codex-companion/tokens/cc --roots=/workspace --capabilities=review,write,transfer --mcp-servers=docs
+   ```
+
+之后这个客户端的 `task` 和 `resume` 作业启动 Codex 时会带上 `-c mcp_servers.docs.enabled=true`。
+review、adversarial review 和只读 task 永远不开 MCP，保持只读。`/codex-mcp:setup` 会列出客户端能用的
+server。作业点名的 server 若在隔离主目录里没有定义，会在启动 Codex 之前失败。插件不能这样共享。
 
 ### Stop review gate（默认关闭）
 
@@ -245,8 +284,10 @@ daemon 不靠版本号判断 Codex 能不能用，而是每次检查就绪时直
   要调用的那些。缺 review 所需的方法时，任何操作都不启动；只缺 task、resume、transfer 所需的方法时，
   只允许 review。
 - **下游隔离**（只针对隔离主目录）：按作业的启动方式启动 App Server，用 `config/read` 确认没有
-  仍启用的 MCP server 或插件。这一项不能交给启动参数：Codex 0.172.0 上，用来关闭它们的
-  `-c mcp_servers={}` 和 `-c plugins={}` 不会生效。
+  启用的 MCP server 或插件；客户端的作业只会打开它的 token 点名的 MCP server。这一项不能交给启动
+  参数：Codex 0.172.0 上，用来关闭它们的 `-c mcp_servers={}` 和 `-c plugins={}` 不会生效。登录后
+  Codex 还会为账号里的应用加一个 `codex_apps` server，它不在 `mcp_servers` 里；作业启动时带
+  `-c features.apps=false`（这个参数是生效的），检查时确认 `config/read` 里它是关闭的。
 
 这两项在任何兼容模式下都生效。Codex 回答不了其中某一项时（例如去掉了生成 schema 的子命令），
 该项记为“未检查”，在 `setup` 和 `doctor` 里提示，但不阻止操作。
@@ -269,7 +310,7 @@ daemon 不靠版本号判断 Codex 能不能用，而是每次检查就绪时直
 - 所有 MCP 和上传请求都要求 client token。token 的轮换和撤销在下一次请求时生效。
 - 作业、线程、结果、artifact 和取消都校验归属；别人的作业对你来说等于不存在。
 - `sandboxed` client 只能在配置的工作区根目录内指定路径，`..`、兄弟前缀和符号链接逃逸都会被拒绝。
-- review 固定 `read-only`；task 最多 `workspace-write`；approval policy 固定为 `never`。不支持
+- review 固定 `read-only`，review 和其他只读作业都不开任何 MCP server；task 最多 `workspace-write`；approval policy 固定为 `never`。不支持
   `danger-full-access`、任意环境变量、任意 App Server 方法或任意 `CODEX_HOME`：用哪个主目录由
   token 的档位决定，请求不能指定。
 - 容器里不需要、也不应该有 Codex 凭据。`CODEX_COMPANION_URL` 只接受
@@ -286,6 +327,9 @@ daemon 不靠版本号判断 Codex 能不能用，而是每次检查就绪时直
   以宿主用户身份运行，它的只读沙箱可能不阻止读取工作区以外的文件（尚未在真实 Codex 上验证）。
   若是如此，持有 token 的客户端可以借 Codex 读到宿主用户能读的任何文件，包括 `local` token。
 - 持有 token 的客户端能通过 Codex 读到 Worker 的环境变量，包括可能带账号密码的代理地址。
+- token 点名的 MCP server 以你的用户权限和它自己的凭据替这个客户端办事，网关不限制它做什么。只给你
+  愿意交出这些凭据的客户端点名。
+- 共享的 skill，其文件所有 sandboxed 客户端的 Codex 都能读到。
 - Codex 自己存的线程（用于 `resume`）不在 7 天保留期内。
 
 所以：**只给你信任的客户端签发 token**。`host_transfer_path` 能力只能给宿主上的客户端；容器客户端
@@ -329,6 +373,9 @@ node dist/cli/main.js token revoke <client-id>
 
 # 本机直连的 local token，必须放在共享工作区之外
 node dist/cli/main.js token create my-laptop ~/.config/codex-companion/local-token --profile=local --capabilities=review,write,transfer
+
+# 可写作业能用隔离主目录里 `docs` 这个 MCP server 的 sandboxed 客户端
+node dist/cli/main.js token rotate cc ~/.codex-companion/tokens/cc --roots=/workspace --capabilities=review,write,transfer --mcp-servers=docs
 ```
 
 `--max-active` 取 1 或 2。`rotate` 要把需要的能力全部重新写上，否则会回到默认能力。token 文件
@@ -345,6 +392,7 @@ node dist/cli/main.js token create my-laptop ~/.config/codex-companion/local-tok
 | `CODEX_COMPANION_WORKSPACE` | `~/workspace` | 宿主工作区根目录 |
 | `CODEX_COMPANION_PUBLIC_ROOTS` | `/workspace,<宿主根>` | 客户端可用的绝对路径别名 |
 | `CODEX_HOME` | `~/.codex` | 宿主 Codex 主目录 |
+| `CODEX_COMPANION_SHARED_SKILLS` | 无 | 逗号分隔的绝对路径，sandboxed 客户端的 Codex 加载这些目录里的 skill |
 | `CODEX_COMPANION_PORT` | `47831` | loopback 端口 |
 | `CODEX_COMPANION_RESULT_TTL_DAYS` | `7` | 作业敏感数据保留天数 |
 | `CODEX_COMPANION_CANCEL_GRACE_MS` | `3000` | SIGTERM 到 SIGKILL 的宽限 |
@@ -420,7 +468,9 @@ docker exec cc $CLAUDE plugin uninstall codex-mcp@codex-companion-local --scope 
 | 容器连接超时 | 确认 daemon 在监听 `127.0.0.1:47831`、容器支持 `host.docker.internal`，且 `CODEX_COMPANION_URL` 没有被设成外部或 HTTPS 地址。 |
 | `Codex ... is not in the validated set` | 只是提示。默认 `warn` 下，通过契约检查就照常工作。要把新版本加入已验证集合，先跑完整自动化测试和真实 E2E。 |
 | `This Codex lacks app-server methods the gateway calls` | 这个 Codex 缺少网关要调的方法，相关操作会中途失败，所以 daemon 不启动它们。换一个提供这些方法的 Codex 版本。 |
-| `The isolated Codex home still has ... switched on` | 隔离主目录的 `config.toml` 里有启用的 MCP server 或插件，而 Codex 不会按启动参数关掉它们。从 `~/.codex-companion/codex-home/config.toml` 删掉这些条目。 |
+| `The isolated Codex home still has ... switched on` | 隔离主目录的 `config.toml` 里有启用的 MCP server 或插件，而 Codex 不会按启动参数关掉它们。在 `~/.codex-companion/codex-home/config.toml` 里删掉这些条目，或设为 `enabled = false`。 |
+| `The isolated Codex still adds the MCP server for the apps of the signed-in account` | 这个 Codex 不认 `-c features.apps=false`，容器作业可能用到你 ChatGPT 账号里的应用。换一个认这个参数的 Codex 版本（0.144.1 和 0.172.0 都认）。 |
+| `This client may use MCP servers the isolated Codex home does not define` | token 点名的 server 在 `~/.codex-companion/codex-home/config.toml` 里没有定义。在那里用 `enabled = false` 定义它，或 rotate 一个不含它的 token。 |
 | `Not logged in` | 在宿主执行 `codex login`。容器里不应登录 Codex，也不应有 `~/.codex/auth.json`。 |
 | Claude 报 `OAuth session expired` | 这是容器里 Claude 自己的登录过期，在容器里执行 `/login`。与 Codex 和网关 token 无关。 |
 | marketplace 路径不存在 | 按“宿主工作区内的相对路径 + 挂载点”计算容器路径，不要照抄示例。 |

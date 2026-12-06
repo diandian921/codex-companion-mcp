@@ -19,7 +19,8 @@ export async function doctor(
     env,
     hostCodexHome: config.hostCodexHome,
     runtimeCodexHome: path.join(stateRoot, "codex-home"),
-    runtimeHome: path.join(stateRoot, "runtime-home")
+    runtimeHome: path.join(stateRoot, "runtime-home"),
+    sharedSkillRoots: config.sharedSkillRoots
   });
   const probe = await new ReadinessGate(
     backend,

@@ -4,7 +4,7 @@ import {
   __export,
   isCompanionErrorCode,
   stopProcessTree
-} from "./chunk-KURM42SN.js";
+} from "./chunk-OE2OFUTX.js";
 
 // src/auth/token-authenticator.ts
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -13,6 +13,15 @@ function parseCapabilities(list) {
   const names = list.split(",").filter(Boolean);
   const known = CLIENT_CAPABILITIES;
   if (names.some((name) => !known.includes(name))) throw new Error("Invalid capability.");
+  return names;
+}
+var MCP_SERVER_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+function parseMcpServers(list) {
+  const names = [...new Set(list.split(",").map((name) => name.trim()).filter(Boolean))];
+  const invalid = names.find((name) => !MCP_SERVER_NAME.test(name));
+  if (invalid !== void 0) {
+    throw new Error(`Invalid MCP server name: ${JSON.stringify(invalid)}. Use letters, digits, _ and -.`);
+  }
   return names;
 }
 var CLIENT_PROFILES = ["sandboxed", "local"];
@@ -208,13 +217,14 @@ var JobStore = class {
     this.#db.prepare(
       `INSERT INTO clients
        (client_id, token_hash, pending_token_hash, capabilities_json, allowed_roots_json,
-        max_active_jobs, profile, enabled, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        max_active_jobs, profile, mcp_servers_json, enabled, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(client_id) DO UPDATE SET token_hash = excluded.token_hash,
        pending_token_hash = excluded.pending_token_hash,
        capabilities_json = excluded.capabilities_json,
        allowed_roots_json = excluded.allowed_roots_json,
        max_active_jobs = excluded.max_active_jobs, profile = excluded.profile,
+       mcp_servers_json = excluded.mcp_servers_json,
        enabled = excluded.enabled,
        updated_at = excluded.updated_at`
     ).run(
@@ -225,6 +235,7 @@ var JobStore = class {
       JSON.stringify(record2.allowedRoots ?? []),
       record2.maxActiveJobs ?? 1,
       record2.profile ?? "sandboxed",
+      JSON.stringify(record2.mcpServers ?? []),
       record2.enabled ? 1 : 0,
       (/* @__PURE__ */ new Date()).toISOString()
     );
@@ -392,6 +403,7 @@ var JobStore = class {
         allowed_roots_json TEXT NOT NULL DEFAULT '[]',
         max_active_jobs INTEGER NOT NULL DEFAULT 1,
         profile TEXT NOT NULL DEFAULT 'sandboxed',
+        mcp_servers_json TEXT NOT NULL DEFAULT '[]',
         enabled INTEGER NOT NULL DEFAULT 1,
         updated_at TEXT NOT NULL
       );
@@ -429,7 +441,10 @@ var JobStore = class {
     if (!clientColumns.some((column) => column.name === "profile")) {
       this.#db.exec("ALTER TABLE clients ADD COLUMN profile TEXT NOT NULL DEFAULT 'sandboxed'");
     }
-    this.#db.exec("PRAGMA user_version = 9");
+    if (!clientColumns.some((column) => column.name === "mcp_servers_json")) {
+      this.#db.exec("ALTER TABLE clients ADD COLUMN mcp_servers_json TEXT NOT NULL DEFAULT '[]'");
+    }
+    this.#db.exec("PRAGMA user_version = 10");
   }
 };
 function mapEvent(row) {
@@ -466,7 +481,8 @@ function mapClient(row) {
     allowedRoots: JSON.parse(row.allowed_roots_json),
     maxActiveJobs: row.max_active_jobs,
     // Anything but the one value that widens access reads as sandboxed.
-    profile: row.profile === "local" ? "local" : "sandboxed"
+    profile: row.profile === "local" ? "local" : "sandboxed",
+    ...row.mcp_servers_json !== "[]" ? { mcpServers: JSON.parse(row.mcp_servers_json) } : {}
   };
 }
 
@@ -618,11 +634,21 @@ function allowsUnvalidatedVersion(mode, operation) {
 }
 function contractProblem(contract, operation) {
   if (contract?.enabledDownstream?.length) {
-    return `The isolated Codex home still has ${contract.enabledDownstream.join(", ")} switched on, which its jobs must not load; Codex did not apply the settings that switch them off. Remove them from the isolated home's config.toml.`;
+    return `The isolated Codex home still has ${contract.enabledDownstream.join(", ")} switched on, which its jobs must not load; Codex did not apply the settings that switch them off. In the isolated home's config.toml, remove them or set \`enabled = false\`: a client's jobs switch on only the MCP servers its token names.`;
+  }
+  if (contract?.appsSwitchedOn) {
+    return "The isolated Codex still adds the MCP server for the apps of the signed-in account: it did not apply `-c features.apps=false`. Use a Codex version that does (0.144.1 and 0.172.0 do).";
   }
   const missing = contract?.missingMethods?.[operation] ?? [];
   if (missing.length > 0) return `This Codex lacks app-server methods the gateway calls: ${missing.join(", ")}.`;
   return void 0;
+}
+function mcpServerProblem(contract, names) {
+  if (names.length === 0 || !contract?.mcpServers) return void 0;
+  const defined = new Set(contract.mcpServers);
+  const missing = names.filter((name) => typeof name !== "string" || !defined.has(name));
+  if (missing.length === 0) return void 0;
+  return `This client may use MCP servers the isolated Codex home does not define: ${missing.join(", ")}. Define them in its config.toml with \`enabled = false\`, or give the client a token without them.`;
 }
 function contractNotes(contract) {
   const notes = [];
@@ -6218,6 +6244,10 @@ function parseDaemonConfig(env = process.env) {
   if (publicRoots.some((root) => !path3.isAbsolute(root))) {
     throw new Error("CODEX_COMPANION_PUBLIC_ROOTS must contain only absolute paths.");
   }
+  const sharedSkillRoots = (env.CODEX_COMPANION_SHARED_SKILLS ?? "").split(",").map((value) => value.trim()).filter(Boolean);
+  if (sharedSkillRoots.some((root) => !path3.isAbsolute(root))) {
+    throw new Error("CODEX_COMPANION_SHARED_SKILLS must contain only absolute paths.");
+  }
   const host = env.CODEX_COMPANION_HOST ?? "127.0.0.1";
   if (host !== "127.0.0.1") {
     throw new Error("CODEX_COMPANION_HOST must be 127.0.0.1.");
@@ -6237,6 +6267,7 @@ function parseDaemonConfig(env = process.env) {
     hostRoot,
     publicRoots,
     hostCodexHome: path3.resolve(env.CODEX_HOME ?? path3.join(home, ".codex")),
+    sharedSkillRoots: [...new Set(sharedSkillRoots.map((root) => path3.resolve(root)))],
     host,
     port: numericEnv(env, "CODEX_COMPANION_PORT", 47831, portSchema),
     resultTtlMs: resultTtlDays * 24 * 60 * 60 * 1e3,
@@ -6273,7 +6304,7 @@ import os2 from "node:os";
 import path4 from "node:path";
 function generateClientToken(options) {
   const resolved = resolveClientTokenOptions(options);
-  const { clientId, stateRoot, tokenFile, capabilities, allowedRoots, maxActiveJobs, profile } = resolved;
+  const { clientId, stateRoot, tokenFile, capabilities, allowedRoots, maxActiveJobs, profile, mcpServers } = resolved;
   prepareTokenDirectories(resolved);
   const token = randomBytes(32).toString("base64url");
   const stagedTokenFile = stageTokenWrite(tokenFile, `${token}
@@ -6293,7 +6324,8 @@ function generateClientToken(options) {
       capabilities,
       allowedRoots,
       maxActiveJobs,
-      profile
+      profile,
+      mcpServers
     };
     store.upsertClient(previous?.enabled ? { ...next, tokenHash: previous.tokenHash, pendingTokenHash: next.tokenHash } : next);
     commitStagedToken(stagedTokenFile, tokenFile);
@@ -6315,13 +6347,16 @@ function generateClientToken(options) {
   }
 }
 function ensureClientToken(options, { keepRevoked = false } = {}) {
-  const resolved = resolveClientTokenOptions(options);
+  let resolved = resolveClientTokenOptions(options);
   prepareTokenDirectories(resolved);
   const store = new JobStore(path4.join(resolved.stateRoot, "jobs.sqlite3"));
   let usable = false;
   try {
     let record2 = store.listClients().find((candidate) => candidate.clientId === resolved.clientId);
     record2 = reconcilePendingRotation(store, record2, resolved.tokenFile);
+    if (options.mcpServers === void 0 && record2?.mcpServers?.length) {
+      resolved = { ...resolved, mcpServers: record2.mcpServers };
+    }
     if (keepRevoked && record2 && !record2.enabled) {
       return { clientId: resolved.clientId, tokenFile: resolved.tokenFile, rotated: false, revoked: true };
     }
@@ -6335,6 +6370,7 @@ function ensureClientToken(options, { keepRevoked = false } = {}) {
         allowedRoots: resolved.allowedRoots,
         maxActiveJobs: resolved.maxActiveJobs,
         profile: resolved.profile,
+        mcpServers: resolved.mcpServers,
         enabled: true
       };
       if (!samePolicy(record2, desired)) store.upsertClient(desired);
@@ -6356,6 +6392,10 @@ function resolveClientTokenOptions(options) {
   const allowedRoots = [...new Set(options.allowedRoots ?? (profile === "local" ? [] : ["/workspace"]))];
   const maxActiveJobs = options.maxActiveJobs ?? 1;
   if (profile !== "local" && allowedRoots.length === 0) throw new Error("At least one allowed root is required.");
+  const mcpServers = [...new Set(options.mcpServers ?? [])];
+  if (profile === "local" && mcpServers.length > 0) {
+    throw new Error("A local client already uses the host's own MCP servers; --mcp-servers is for sandboxed clients.");
+  }
   if (profile === "local" && options.workspaceRoot && isInside(options.workspaceRoot, tokenFile)) {
     throw new Error("The token of a local client must be kept outside the shared workspace.");
   }
@@ -6365,7 +6405,7 @@ function resolveClientTokenOptions(options) {
   if (!Number.isInteger(maxActiveJobs) || maxActiveJobs < 1 || maxActiveJobs > 2) {
     throw new Error("maxActiveJobs must be 1 or 2.");
   }
-  return { clientId: options.clientId, stateRoot, tokenFile, capabilities, allowedRoots, maxActiveJobs, profile };
+  return { clientId: options.clientId, stateRoot, tokenFile, capabilities, allowedRoots, maxActiveJobs, profile, mcpServers };
 }
 function requireSameProfile(record2, profile) {
   const current = record2?.profile ?? "sandboxed";
@@ -6434,7 +6474,7 @@ function readTokenHash(tokenFile) {
   }
 }
 function samePolicy(left, right) {
-  return left.enabled === right.enabled && left.maxActiveJobs === right.maxActiveJobs && JSON.stringify(left.capabilities ?? []) === JSON.stringify(right.capabilities ?? []) && JSON.stringify(left.allowedRoots ?? []) === JSON.stringify(right.allowedRoots ?? []);
+  return left.enabled === right.enabled && left.maxActiveJobs === right.maxActiveJobs && JSON.stringify(left.capabilities ?? []) === JSON.stringify(right.capabilities ?? []) && JSON.stringify(left.allowedRoots ?? []) === JSON.stringify(right.allowedRoots ?? []) && JSON.stringify(left.mcpServers ?? []) === JSON.stringify(right.mcpServers ?? []);
 }
 
 export {
@@ -6477,6 +6517,7 @@ export {
   lazy,
   preprocess,
   parseCapabilities,
+  parseMcpServers,
   CLIENT_PROFILES,
   parseProfile,
   TokenAuthenticator,
@@ -6485,6 +6526,7 @@ export {
   createWorkerProbe,
   PROXY_ENV_NAMES,
   allowsUnvalidatedVersion,
+  mcpServerProblem,
   ReadinessGate,
   parseDaemonConfig,
   generateClientToken,

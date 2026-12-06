@@ -12,6 +12,7 @@ export type WorkerBackendConfig = {
   hostCodexHome: string;
   runtimeCodexHome: string;
   runtimeHome: string;
+  sharedSkillRoots?: string[];
 };
 
 type WorkerMessage =

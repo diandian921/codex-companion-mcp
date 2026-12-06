@@ -35,6 +35,7 @@ import {
   lazy,
   literal,
   looseObject,
+  mcpServerProblem,
   number,
   object,
   optional,
@@ -49,7 +50,7 @@ import {
   union,
   unknown,
   url
-} from "../chunks/chunk-W26VRPL6.js";
+} from "../chunks/chunk-2JTV5NKE.js";
 import {
   AppServerBackend,
   CompanionError,
@@ -57,7 +58,7 @@ import {
   classifyError,
   processCommandLine,
   stopProcessTree
-} from "../chunks/chunk-KURM42SN.js";
+} from "../chunks/chunk-OE2OFUTX.js";
 
 // src/server/main.ts
 import { createHmac } from "node:crypto";
@@ -18406,7 +18407,8 @@ function createCompanionMcpServer(options) {
       options.clientId ?? "local-client",
       options.publicRoots,
       options.maxActiveJobs ?? 1,
-      options.profile ?? "sandboxed"
+      options.profile ?? "sandboxed",
+      options.mcpServers ?? []
     );
   }
   server.registerTool(
@@ -18423,7 +18425,8 @@ function createCompanionMcpServer(options) {
         backend: literal("app-server"),
         allowedRoots: array(string()),
         profile: _enum(CLIENT_PROFILES),
-        capabilities: array(string())
+        capabilities: array(string()),
+        mcpServers: array(string()).optional()
       }),
       annotations: {
         readOnlyHint: true,
@@ -18443,7 +18446,8 @@ function createCompanionMcpServer(options) {
         backend: probe.backend,
         allowedRoots: [...options.publicRoots],
         profile: options.profile ?? "sandboxed",
-        capabilities: advertisedCapabilities(options.capabilities)
+        capabilities: advertisedCapabilities(options.capabilities),
+        ...options.mcpServers?.length ? { mcpServers: [...options.mcpServers] } : {}
       };
       return response(structuredContent);
     }
@@ -19418,8 +19422,16 @@ var CompanionService = class {
       if (options.readinessFor) {
         try {
           const home = input?.codexHome === "host" ? "host" : "isolated";
-          await options.readinessFor(home).requireReady(job.tool === "review" ? "review" : "full", signal);
+          const readiness = options.readinessFor(home);
+          const state = await readiness.requireReady(job.tool === "review" ? "review" : "full", signal);
           signal.throwIfAborted();
+          const mcpServers = Array.isArray(input?.mcpServers) ? input.mcpServers : [];
+          if (mcpServerProblem(state.contract, mcpServers)) {
+            const fresh = await readiness.probe({ force: true });
+            signal.throwIfAborted();
+            const problem = mcpServerProblem(fresh.contract, mcpServers);
+            if (problem) throw new CompanionError("CODEX_INCOMPATIBLE", problem);
+          }
         } catch (error2) {
           if (job.tool === "transfer") await this.#cleanupTransfer(job).catch(() => void 0);
           throw error2;
@@ -19440,20 +19452,22 @@ var CompanionService = class {
    * Say what `clientId` may reach. A sandboxed client needs at least one root; a local client
    * with none may use any host directory.
    */
-  configureClient(clientId, allowedRoots, maxActiveJobs, profile = "sandboxed") {
+  configureClient(clientId, allowedRoots, maxActiveJobs, profile = "sandboxed", mcpServers = []) {
     if (profile === "local") {
       const roots = allowedRoots.map((root) => this.#hostPolicy.resolve(root));
       this.#clients.set(clientId, {
         policy: this.#hostPolicy,
         roots: roots.length > 0 ? roots : void 0,
-        codexHome: "host"
+        codexHome: "host",
+        mcpServers: []
       });
     } else {
       if (allowedRoots.length === 0) throw new Error("Client must have at least one allowed root.");
       this.#clients.set(clientId, {
         policy: this.#policy,
         roots: allowedRoots.map((root) => this.#policy.resolve(root)),
-        codexHome: "isolated"
+        codexHome: "isolated",
+        mcpServers: [...mcpServers]
       });
     }
     this.#scheduler.setClientLimit(clientId, maxActiveJobs);
@@ -19726,6 +19740,13 @@ var CompanionService = class {
   #homeOf(clientId) {
     return this.#clients.get(clientId)?.codexHome === "host" ? { codexHome: "host" } : {};
   }
+  // The MCP servers a job of this client switches on. They run on the host as its user, outside
+  // the sandbox Codex gives the turn, so only a job that may write gets them: a read-only one
+  // stays read-only.
+  #mcpServersOf(clientId) {
+    const names = this.#clients.get(clientId)?.mcpServers ?? [];
+    return names.length > 0 ? { mcpServers: [...names] } : {};
+  }
   #locateClientPath(clientId, requested) {
     const client = this.#clients.get(clientId);
     const roots = client?.roots;
@@ -19767,7 +19788,8 @@ var CompanionService = class {
         ...input.resumeThreadId ? { resumeThreadId: input.resumeThreadId } : {},
         ...input.model ? { model: input.model } : {},
         ...input.effort ? { effort: input.effort } : {},
-        ...this.#homeOf(ownerClientId)
+        ...this.#homeOf(ownerClientId),
+        ...tool !== "adversarial_review" && input.readOnly !== true ? this.#mcpServersOf(ownerClientId) : {}
       }
     });
     this.#scheduler.enqueue(job.jobId);
@@ -20606,7 +20628,8 @@ function startDaemon(env = process.env, options = {}) {
       env,
       hostCodexHome: config2.hostCodexHome,
       runtimeCodexHome: path9.join(stateRoot, "codex-home"),
-      runtimeHome: path9.join(stateRoot, "runtime-home")
+      runtimeHome: path9.join(stateRoot, "runtime-home"),
+      sharedSkillRoots: config2.sharedSkillRoots
     });
     const workerEntry = path9.join(projectRoot, "dist", "jobs", "worker-main.js");
     const workerBackend = {
@@ -20614,7 +20637,8 @@ function startDaemon(env = process.env, options = {}) {
       probeCwd: hostRoot,
       hostCodexHome: config2.hostCodexHome,
       runtimeCodexHome: path9.join(stateRoot, "codex-home"),
-      runtimeHome: path9.join(stateRoot, "runtime-home")
+      runtimeHome: path9.join(stateRoot, "runtime-home"),
+      sharedSkillRoots: config2.sharedSkillRoots
     };
     const probes = createWorkerProbe({ workerEntry, backend: workerBackend, env });
     cleanupOnFailure.push(() => probes.close());
@@ -20714,6 +20738,7 @@ function startDaemon(env = process.env, options = {}) {
           clientId: client.clientId,
           capabilities: client.capabilities ?? [],
           maxActiveJobs: client.maxActiveJobs ?? 1,
+          ...profile === "sandboxed" && client.mcpServers?.length ? { mcpServers: client.mcpServers } : {},
           statusMaxWaitMs: config2.statusMaxWaitMs,
           ...catalog ? { skills: catalog } : {}
         });

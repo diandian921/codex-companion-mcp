@@ -4,18 +4,20 @@ Applies to openai/codex Claude plugin commit
 db52e28f4d9ded852ab3942cea316258ae4ef346.
 
 diff --git a/plugins/codex/scripts/lib/app-server.mjs b/plugins/codex/scripts/lib/app-server.mjs
-index 72b30a7..d1a8ae5 100644
+index 72b30a7..b9ea1c2 100644
 --- a/plugins/codex/scripts/lib/app-server.mjs
 +++ b/plugins/codex/scripts/lib/app-server.mjs
-@@ -20,6 +20,7 @@ const PLUGIN_MANIFEST_URL = new URL("../../.claude-plugin/plugin.json", import.m
+@@ -20,6 +20,9 @@ const PLUGIN_MANIFEST_URL = new URL("../../.claude-plugin/plugin.json", import.m
  const PLUGIN_MANIFEST = JSON.parse(fs.readFileSync(PLUGIN_MANIFEST_URL, "utf8"));
  
  export const BROKER_ENDPOINT_ENV = "CODEX_COMPANION_APP_SERVER_ENDPOINT";
 +export const DISABLE_DOWNSTREAM_MCP_ENV = "CODEX_COMPANION_DISABLE_DOWNSTREAM_MCP";
++export const ENABLE_MCP_SERVERS_ENV = "CODEX_COMPANION_ENABLE_MCP_SERVERS";
++const MCP_SERVER_NAME = /^[A-Za-z0-9_-]{1,64}$/;
  export const BROKER_BUSY_RPC_CODE = -32001;
  
  /** @type {ClientInfo} */
-@@ -187,9 +188,14 @@ class SpawnedCodexAppServerClient extends AppServerClientBase {
+@@ -187,9 +190,14 @@ class SpawnedCodexAppServerClient extends AppServerClientBase {
    }
  
    async initialize() {
@@ -23,7 +25,7 @@ index 72b30a7..d1a8ae5 100644
 +    const env = this.options.env ?? process.env;
 +    const args =
 +      env[DISABLE_DOWNSTREAM_MCP_ENV] === "1"
-+        ? ["app-server", "-c", "mcp_servers={}", "-c", "plugins={}"]
++        ? ["app-server", "-c", "mcp_servers={}", "-c", "plugins={}", "-c", "features.apps=false", ...enabledMcpServerArgs(env)]
 +        : ["app-server"];
 +    this.proc = spawn("codex", args, {
        cwd: this.cwd,
@@ -32,6 +34,20 @@ index 72b30a7..d1a8ae5 100644
        stdio: ["pipe", "pipe", "pipe"],
        shell: process.platform === "win32" ? (process.env.SHELL || true) : false,
        windowsHide: true
+@@ -352,3 +360,13 @@ export class CodexAppServerClient {
+     return client;
+   }
+ }
++
++// The named MCP servers switched back on, one setting each. A name is checked again here, as it
++// becomes part of a config key and, on Windows, of a shell command line.
++function enabledMcpServerArgs(env) {
++  const names = (env[ENABLE_MCP_SERVERS_ENV] ?? "").split(",").filter(Boolean);
++  for (const name of names) {
++    if (!MCP_SERVER_NAME.test(name)) throw new Error(`Invalid MCP server name: ${JSON.stringify(name)}`);
++  }
++  return names.flatMap((name) => ["-c", `mcp_servers.${name}.enabled=true`]);
++}
 diff --git a/plugins/codex/scripts/lib/codex.mjs b/plugins/codex/scripts/lib/codex.mjs
 index fead00c..527b0d0 100644
 --- a/plugins/codex/scripts/lib/codex.mjs

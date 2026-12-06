@@ -1,6 +1,6 @@
 {
   "name": "codex-mcp",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Use the host Codex runtime through the authenticated Codex Companion MCP gateway.",
   "author": { "name": "OpenAI upstream + local MCP transport" }
 }

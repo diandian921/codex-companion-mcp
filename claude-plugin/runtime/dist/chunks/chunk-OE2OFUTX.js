@@ -45,7 +45,7 @@ function isCompanionErrorCode(value) {
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
-import path2 from "node:path";
+import path3 from "node:path";
 import { pathToFileURL } from "node:url";
 
 // src/backend/app-server/isolated-codex-home.ts
@@ -85,6 +85,86 @@ function ensureIsolatedCodexHome(options) {
   return runtimeCodexHome;
 }
 
+// src/backend/app-server/shared-skills.ts
+import { randomBytes } from "node:crypto";
+import { existsSync, lstatSync as lstatSync2, mkdirSync as mkdirSync2, readdirSync, readlinkSync as readlinkSync2, realpathSync, renameSync, statSync, symlinkSync as symlinkSync2, unlinkSync } from "node:fs";
+import path2 from "node:path";
+function linkSharedSkills(runtimeHome, roots) {
+  const directory = path2.join(runtimeHome, ".agents", "skills");
+  if (roots.length === 0 && !existsSync(directory)) return;
+  mkdirSync2(directory, { recursive: true, mode: 448 });
+  const wanted = /* @__PURE__ */ new Map();
+  for (const root of roots) {
+    for (const [name, target] of skillsIn(root)) {
+      if (!wanted.has(name)) wanted.set(name, target);
+    }
+  }
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (entry.name.startsWith(".") || !entry.isSymbolicLink()) continue;
+    if (wanted.get(entry.name) === linkTarget(path2.join(directory, entry.name))) {
+      wanted.delete(entry.name);
+    } else if (!wanted.has(entry.name)) {
+      ignoreMissing(() => unlinkSync(path2.join(directory, entry.name)));
+    }
+  }
+  for (const [name, target] of wanted) {
+    const link = path2.join(directory, name);
+    const current = lstatOrUndefined(link);
+    if (current && !current.isSymbolicLink()) continue;
+    const staged = path2.join(directory, `.${name}.${process.pid}.${randomBytes(4).toString("hex")}`);
+    symlinkSync2(target, staged, "dir");
+    try {
+      renameSync(staged, link);
+    } catch (error) {
+      ignoreMissing(() => unlinkSync(staged));
+      throw error;
+    }
+  }
+}
+function skillsIn(root) {
+  let real;
+  try {
+    real = realpathSync(root);
+  } catch {
+    return [];
+  }
+  const skills = [];
+  for (const entry of readdirSync(real, { withFileTypes: true })) {
+    if (entry.name.startsWith(".")) continue;
+    const target = path2.join(real, entry.name);
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+    try {
+      if (!statSync(target).isDirectory() || !statSync(path2.join(target, "SKILL.md")).isFile()) continue;
+    } catch {
+      continue;
+    }
+    skills.push([entry.name, target]);
+  }
+  return skills;
+}
+function linkTarget(link) {
+  try {
+    return readlinkSync2(link);
+  } catch {
+    return void 0;
+  }
+}
+function lstatOrUndefined(file) {
+  try {
+    return lstatSync2(file);
+  } catch (error) {
+    if (error.code === "ENOENT") return void 0;
+    throw error;
+  }
+}
+function ignoreMissing(action) {
+  try {
+    action();
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+}
+
 // src/backend/app-server/app-server-backend.ts
 var REQUIRED_METHODS = (() => {
   const review = [
@@ -106,22 +186,24 @@ var AppServerBackend = class {
   #hostCodexHome;
   #runtimeCodexHome;
   #runtimeHome;
+  #sharedSkillRoots;
   #vendorModule;
   #vendorAppServer;
   constructor(options) {
-    this.#projectRoot = path2.resolve(options.projectRoot);
-    this.#probeCwd = path2.resolve(options.probeCwd);
+    this.#projectRoot = path3.resolve(options.projectRoot);
+    this.#probeCwd = path3.resolve(options.probeCwd);
     this.#codexBin = options.codexBin ?? "codex";
     this.#env = options.env ?? process.env;
-    this.#hostCodexHome = path2.resolve(
-      options.hostCodexHome ?? this.#env.CODEX_HOME ?? path2.join(os.homedir(), ".codex")
+    this.#hostCodexHome = path3.resolve(
+      options.hostCodexHome ?? this.#env.CODEX_HOME ?? path3.join(os.homedir(), ".codex")
     );
-    this.#runtimeCodexHome = path2.resolve(
-      options.runtimeCodexHome ?? path2.join(os.homedir(), ".codex-companion", "codex-home")
+    this.#runtimeCodexHome = path3.resolve(
+      options.runtimeCodexHome ?? path3.join(os.homedir(), ".codex-companion", "codex-home")
     );
-    this.#runtimeHome = path2.resolve(
-      options.runtimeHome ?? path2.join(path2.dirname(this.#runtimeCodexHome), "runtime-home")
+    this.#runtimeHome = path3.resolve(
+      options.runtimeHome ?? path3.join(path3.dirname(this.#runtimeCodexHome), "runtime-home")
     );
+    this.#sharedSkillRoots = (options.sharedSkillRoots ?? []).map((root) => path3.resolve(root));
   }
   async probe(options = {}) {
     const version = this.#readCodexVersion();
@@ -188,7 +270,7 @@ var AppServerBackend = class {
       prompt: request.prompt,
       sandbox: request.readOnly ? "read-only" : "workspace-write",
       persistThread: true,
-      env: this.#codexEnv(request.codexHome),
+      env: this.#codexEnv(request.codexHome, request.mcpServers),
       ...request.resumeThreadId ? { resumeThreadId: request.resumeThreadId } : {},
       ...request.model ? { model: request.model } : {},
       ...request.effort ? { effort: request.effort } : {},
@@ -230,6 +312,9 @@ var AppServerBackend = class {
     if (offered.detail) unchecked.push(offered.detail);
     const downstream = home === "isolated" ? await this.#enabledDownstream(env) : {};
     if (downstream.detail) unchecked.push(downstream.detail);
+    if (home === "isolated" && downstream.names && downstream.apps === void 0) {
+      unchecked.push("Codex did not report its features, so whether it adds the apps of the account could not be checked.");
+    }
     return {
       ...offered.methods ? {
         missingMethods: {
@@ -238,12 +323,14 @@ var AppServerBackend = class {
         }
       } : {},
       ...downstream.names ? { enabledDownstream: downstream.names } : {},
+      ...downstream.apps ? { appsSwitchedOn: true } : {},
+      ...downstream.defined ? { mcpServers: downstream.defined } : {},
       ...unchecked.length > 0 ? { unchecked } : {}
     };
   }
   /** The app-server methods Codex describes in its protocol schema, without the experimental ones. */
   #offeredMethods(env) {
-    const out = mkdtempSync(path2.join(os.tmpdir(), "codex-companion-schema-"));
+    const out = mkdtempSync(path3.join(os.tmpdir(), "codex-companion-schema-"));
     try {
       const result = spawnSync(this.#codexBin, ["app-server", "generate-json-schema", "--out", "."], {
         cwd: out,
@@ -258,7 +345,7 @@ var AppServerBackend = class {
         const reason = result.error?.message ?? (result.stderr.trim() || `exit ${result.status ?? "unknown"}`);
         return { detail: `Codex did not describe its app-server methods: ${reason.slice(0, 200)}` };
       }
-      const schema = JSON.parse(readFileSync(path2.join(out, "ClientRequest.json"), "utf8"));
+      const schema = JSON.parse(readFileSync(path3.join(out, "ClientRequest.json"), "utf8"));
       const methods = new Set(
         (Array.isArray(schema.oneOf) ? schema.oneOf : []).flatMap((variant) => {
           const values = variant?.properties?.method?.enum;
@@ -289,7 +376,12 @@ var AppServerBackend = class {
         return { detail: "Codex did not report its MCP servers, so the isolated home could not be checked." };
       }
       return {
-        names: [...switchedOn(config.mcp_servers, "MCP server"), ...switchedOn(config.plugins, "plugin")]
+        names: [...switchedOn(config.mcp_servers, "MCP server"), ...switchedOn(config.plugins, "plugin")],
+        // Signed in, Codex adds an MCP server of its own for the apps of the account, which no
+        // mcp_servers entry names. Only the feature switch keeps it out. Codex 0.144.1 and 0.172.0
+        // report the switch once it is given; one that reports no features at all says nothing.
+        ...isRecord(config.features) ? { apps: config.features.apps !== false } : {},
+        defined: isRecord(config.mcp_servers) ? Object.keys(config.mcp_servers) : []
       };
     } catch (error) {
       return {
@@ -325,15 +417,21 @@ ${result.stderr}`.trim();
       detail: output || "Codex returned no version output"
     };
   }
-  #codexEnv(home = "isolated") {
+  #codexEnv(home = "isolated", mcpServers = []) {
     if (home === "host") return { ...this.#env, CODEX_HOME: this.#hostCodexHome };
-    return this.#isolatedEnv();
+    const env = this.#isolatedEnv();
+    return mcpServers.length > 0 ? { ...env, CODEX_COMPANION_ENABLE_MCP_SERVERS: mcpServers.join(",") } : env;
   }
   #isolatedEnv() {
     const codexHome = ensureIsolatedCodexHome({
       hostCodexHome: this.#hostCodexHome,
       runtimeCodexHome: this.#runtimeCodexHome
     });
+    try {
+      linkSharedSkills(this.#runtimeHome, this.#sharedSkillRoots);
+    } catch (error) {
+      console.error(`Shared skills were not linked: ${error instanceof Error ? error.message : String(error)}`);
+    }
     return {
       ...this.#env,
       HOME: this.#runtimeHome,
@@ -343,7 +441,7 @@ ${result.stderr}`.trim();
   }
   #loadVendorModule() {
     this.#vendorModule ??= import(pathToFileURL(
-      path2.join(
+      path3.join(
         this.#projectRoot,
         "vendor/openai-codex-plugin-cc/plugins/codex/scripts/lib/codex.mjs"
       )
@@ -352,7 +450,7 @@ ${result.stderr}`.trim();
   }
   #loadVendorAppServer() {
     this.#vendorAppServer ??= import(pathToFileURL(
-      path2.join(
+      path3.join(
         this.#projectRoot,
         "vendor/openai-codex-plugin-cc/plugins/codex/scripts/lib/app-server.mjs"
       )
@@ -402,8 +500,8 @@ async function callVendor(kind, call) {
 
 // src/platform/process-tree.ts
 import { execFileSync, spawnSync as spawnSync2 } from "node:child_process";
-import path3 from "node:path";
-var system32 = () => path3.join(process.env.SystemRoot || "C:\\Windows", "System32");
+import path4 from "node:path";
+var system32 = () => path4.join(process.env.SystemRoot || "C:\\Windows", "System32");
 function stopProcessTree(pid, force) {
   if (process.platform !== "win32") {
     try {
@@ -414,7 +512,7 @@ function stopProcessTree(pid, force) {
       throw error;
     }
   }
-  const result = spawnSync2(path3.join(system32(), "taskkill.exe"), ["/PID", String(pid), "/T", "/F"], {
+  const result = spawnSync2(path4.join(system32(), "taskkill.exe"), ["/PID", String(pid), "/T", "/F"], {
     stdio: "ignore",
     windowsHide: true,
     timeout: 1e4
@@ -433,7 +531,7 @@ function processCommandLine(pid) {
       }).trim();
     }
     return execFileSync(
-      path3.join(system32(), "WindowsPowerShell", "v1.0", "powershell.exe"),
+      path4.join(system32(), "WindowsPowerShell", "v1.0", "powershell.exe"),
       ["-NoProfile", "-NonInteractive", "-Command", `(Get-CimInstance Win32_Process -Filter 'ProcessId=${Math.trunc(pid)}').CommandLine`],
       { encoding: "utf8", timeout: 15e3, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }
     ).trim();

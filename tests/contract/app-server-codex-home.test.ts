@@ -113,12 +113,12 @@ async function recordingCodex(t: TestContext) {
     runtimeCodexHome,
     runtimeHome: path.join(root, "runtime-home")
   };
-  // The homes of the Codex starts so far, other than a look at its help.
-  const homes = () => readFileSync(log, "utf8").trim().split("\n")
+  // The Codex starts so far, other than a look at its help.
+  const starts = () => readFileSync(log, "utf8").trim().split("\n")
     .map((line) => JSON.parse(line) as { args: string[]; home: string | null })
-    .filter((start) => start.args[1] !== "--help")
-    .map((start) => start.home);
-  return { root, repo, hostCodexHome, runtimeCodexHome, backend, homes };
+    .filter((start) => start.args[1] !== "--help");
+  const homes = () => starts().map((start) => start.home);
+  return { root, repo, hostCodexHome, runtimeCodexHome, backend, homes, starts };
 }
 
 for (const codexHome of ["host", "isolated"] as const) {
@@ -156,4 +156,37 @@ test("a job keeps its Codex home on the way through the worker process", async (
   const execution = await execute(job, new AbortController().signal, () => undefined);
   assert.equal((execution.result as { status?: number }).status, 0);
   assert.deepEqual([...new Set(homes())], [hostCodexHome]);
+});
+
+test("a task given MCP servers starts the isolated Codex with each one switched back on by name", async (t) => {
+  if (!canSymlink) return t.skip(SYMLINKS_UNAVAILABLE);
+  const { repo, backend: options, starts } = await recordingCodex(t);
+  const backend = new AppServerBackend({ ...options, env: { ...process.env, CODEX_HOME: undefined } });
+  await backend.task({ cwd: repo, prompt: "fix it", mcpServers: ["docs", "search-2"] });
+  await backend.task({ cwd: repo, prompt: "fix it" });
+  await backend.task({ cwd: repo, prompt: "fix it", codexHome: "host", mcpServers: ["docs"] });
+  const [granted, plain, host] = starts().filter((start) => start.args[0] === "app-server");
+  // After the settings that switch every downstream server off, so that only these come back.
+  assert.deepEqual(granted?.args, [
+    "app-server", "-c", "mcp_servers={}", "-c", "plugins={}", "-c", "features.apps=false",
+    "-c", "mcp_servers.docs.enabled=true", "-c", "mcp_servers.search-2.enabled=true"
+  ]);
+  assert.deepEqual(plain?.args, ["app-server", "-c", "mcp_servers={}", "-c", "plugins={}", "-c", "features.apps=false"]);
+  // The host's own Codex already has the host's servers; nothing is added to it.
+  assert.deepEqual(host?.args, ["app-server"]);
+});
+
+test("the vendored client refuses an MCP server name that is not a plain config key", async () => {
+  const { CodexAppServerClient } = await import(pathToFileURL(path.join(
+    process.cwd(), "vendor/openai-codex-plugin-cc/plugins/codex/scripts/lib/app-server.mjs"
+  )).href) as { CodexAppServerClient: { connect(cwd: string, options: Record<string, unknown>): Promise<unknown> } };
+  for (const name of ["a.b", "a b", "$(touch x)", "a=b"]) {
+    await assert.rejects(
+      CodexAppServerClient.connect(process.cwd(), {
+        disableBroker: true,
+        env: { ...process.env, CODEX_COMPANION_DISABLE_DOWNSTREAM_MCP: "1", CODEX_COMPANION_ENABLE_MCP_SERVERS: name }
+      }),
+      /Invalid MCP server name/
+    );
+  }
 });

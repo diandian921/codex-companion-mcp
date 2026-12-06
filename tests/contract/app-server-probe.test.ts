@@ -5,6 +5,7 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 
 import { AppServerBackend } from "../../src/backend/app-server/app-server-backend.js";
+import { contractProblem } from "../../src/backend/readiness-gate.js";
 import { canSymlink, removeAfterTests, SYMLINKS_UNAVAILABLE } from "../support/cleanup.js";
 
 test("the readiness probe finds Codex installed the way npm installs it", async () => {
@@ -40,6 +41,8 @@ function contractCodex(t: TestContext, options: {
   methods: string[] | "no-schema";
   mcpServers?: Record<string, { enabled: boolean }>;
   plugins?: Record<string, { enabled: boolean }>;
+  // A Codex that keeps the apps of the account whatever it is told.
+  ignoresAppsSwitch?: boolean;
 }) {
   const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "companion-probe-contract-")));
   removeAfterTests(root);
@@ -76,12 +79,14 @@ function contractCodex(t: TestContext, options: {
     "}",
     'if (args[0] !== "app-server") process.exit(1);',
     `const config = ${JSON.stringify(config)};`,
+    // Like Codex 0.172.0: a scalar setting given with -c replaces the file's, so the apps switch holds.
+    `const apps = ${JSON.stringify(!options.ignoresAppsSwitch)} && args.includes("features.apps=false") ? { apps: false } : {};`,
     'require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {',
     "  const message = JSON.parse(line);",
     "  if (message.id === undefined) return;",
     "  const result = message.method === \"initialize\" ? { userAgent: \"fake\" }",
     "    : message.method === \"account/read\" ? { account: { type: \"chatgpt\", email: \"probe@example.invalid\" }, requiresOpenaiAuth: true }",
-    "    : message.method === \"config/read\" ? { config, origins: {} }",
+    "    : message.method === \"config/read\" ? { config: { ...config, features: apps }, origins: {} }",
     "    : undefined;",
     "  process.stdout.write(JSON.stringify(result === undefined",
     "    ? { id: message.id, error: { code: -32601, message: \"unknown method\" } }",
@@ -145,6 +150,7 @@ test("the probe reports downstream MCP servers and plugins left switched on in t
   });
   const probe = await backend.probe({ codexHome: "isolated" });
   assert.deepEqual(probe.contract, {
+    mcpServers: ["docs", "off"],
     missingMethods: { review: [], full: [] },
     enabledDownstream: ["MCP server docs", "plugin helper@market"]
   });
@@ -160,4 +166,14 @@ test("the host's own home is not held to the isolated home's rule", async (t) =>
   const { backend } = contractCodex(t, { methods: ALL_METHODS, mcpServers: { docs: { enabled: true } } });
   const probe = await backend.probe({ codexHome: "host" });
   assert.deepEqual(probe.contract, { missingMethods: { review: [], full: [] } });
+});
+
+test("the probe refuses an isolated home whose Codex keeps the apps of the account", async (t) => {
+  if (!canSymlink) return t.skip(SYMLINKS_UNAVAILABLE);
+  const { backend, starts } = contractCodex(t, { methods: ALL_METHODS, ignoresAppsSwitch: true });
+  const probe = await backend.probe({ codexHome: "isolated" });
+  assert.equal(probe.contract?.appsSwitchedOn, true);
+  assert.deepEqual(probe.contract?.enabledDownstream, []);
+  assert.match(contractProblem(probe.contract, "review") ?? "", /apps of the signed-in account.*features\.apps=false/);
+  assert.ok(starts().some((start) => start.args.includes("features.apps=false")));
 });
